@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$1" = "wlan0" ]; then
+    shift
+fi
+exec /usr/local/bin/rm12-wifi mon "${1:-6}"

@@ -1,0 +1,56 @@
+#!/bin/sh
+# RM12-safe hcxdumptool shim:
+# Stock qca_cld3_fig_v2 rejects `ip link set wlan0 up` (-EINVAL) if hcxdumptool
+# bounces wlan0 down/up in con_mode=4, which wedges wlan0 DOWN for the rest of wifite.
+# For internal wlan0, fail fast without touching wlan0 so wifite skips PMKID cleanly
+# and proceeds directly to WPA handshake capture (airodump-ng + aireplay-ng).
+# External USB adapters (wlan1, etc.) and --help/--version pass straight through.
+
+REAL_HCX=""
+for p in /usr/bin/hcxdumptool /usr/sbin/hcxdumptool /bin/hcxdumptool /sbin/hcxdumptool; do
+    if [ -x "$p" ] && [ "$p" != "$0" ]; then
+        REAL_HCX="$p"
+        break
+    fi
+done
+
+if [ -z "$REAL_HCX" ]; then
+    echo "hcxdumptool: real binary not found" >&2
+    exit 127
+fi
+
+IS_CAPTURE=1
+IFACE=""
+PREV=""
+for arg in "$@"; do
+    case "$PREV" in
+        -i|--interface)
+            IFACE="$arg"
+            PREV=""
+            continue
+            ;;
+    esac
+    case "$arg" in
+        -h|--help|-v|--version|-L|-l|-I|--bpfc*|--bpfd*)
+            IS_CAPTURE=0
+            ;;
+        -i|--interface)
+            PREV="$arg"
+            ;;
+        -i*)
+            IFACE="${arg#-i}"
+            ;;
+        --interface=*)
+            IFACE="${arg#--interface=}"
+            ;;
+    esac
+done
+
+if [ "$IS_CAPTURE" -eq 1 ] && [ -e /sys/module/qca_cld3_fig_v2/parameters/con_mode ]; then
+    if [ -z "$IFACE" ] || [ "$IFACE" = "wlan0" ]; then
+        echo "[rm12] Skipping hcxdumptool on internal wlan0 (prevents qca_cld3 down/up wedge; use --no-pmkid or external USB)." >&2
+        exit 1
+    fi
+fi
+
+exec "$REAL_HCX" "$@"

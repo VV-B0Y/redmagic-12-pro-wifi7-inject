@@ -1,0 +1,317 @@
+#!/system/bin/sh
+# rm12: Interactive workflow & radio control menu for RedMagic 12 Pro internal Wi-Fi 7
+
+CHROOT="/data/local/nhsystem/kali-arm64"
+IN_CHROOT=0
+[ -x /usr/sbin/airodump-ng ] && IN_CHROOT=1
+
+run_kali() {
+    if [ "$IN_CHROOT" -eq 1 ]; then
+        "$@"
+    else
+        chroot "$CHROOT" /usr/bin/env TERM="${TERM:-xterm-256color}" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"
+    fi
+}
+
+ensure_mon() {
+    local ch="${1:-6}"
+    local cm="0"
+    [ -r /sys/module/qca_cld3_fig_v2/parameters/con_mode ] && cm=$(cat /sys/module/qca_cld3_fig_v2/parameters/con_mode 2>/dev/null)
+    if [ "$cm" = "4" ] && [ -d /sys/module/rm12_mon_inject ] && ip link show wlan0 2>/dev/null | grep -q "UP"; then
+        echo "[*] Already in monitor+TX mode — tuning to $ch..."
+        rm12-wifi tune "$ch"
+    else
+        rm12-wifi mon "$ch"
+    fi
+}
+
+ask_restore() {
+    echo ""
+    printf "Restore normal Android Wi-Fi now? [Y/n]: "
+    read -r ans
+    case "$ans" in
+        n|N) echo "[*] Staying in monitor+TX mode." ;;
+        *) rm12-wifi managed ;;
+    esac
+}
+
+workflow_smart_survey() {
+    echo "Select band for Smart Passive Survey:"
+    echo "  [1] Fast Dual-Band (12 primary non-DFS ch: 1,6,11,36-48,149-165) [Recommended]"
+    echo "  [2] 2.4 GHz All (bg)"
+    echo "  [3] 5 GHz Non-DFS (36-48, 149-165)"
+    echo "  [4] Full Dual-Band (abg, includes DFS)"
+    printf "Band [1]: "
+    read -r b
+    local scan_args="-c 1,6,11,36,40,44,48,149,153,157,161,165"
+    local init_ch="6"
+    case "${b:-1}" in
+        2) scan_args="--band bg"; init_ch="6" ;;
+        3) scan_args="-c 36,40,44,48,149,153,157,161,165"; init_ch="161" ;;
+        4) scan_args="--band abg"; init_ch="6" ;;
+        *) scan_args="-c 1,6,11,36,40,44,48,149,153,157,161,165"; init_ch="6" ;;
+    esac
+
+    printf "Passive scan duration in seconds [15]: "
+    read -r dur
+    dur="${dur:-15}"
+
+    ensure_mon "$init_ch"
+    run_kali rm -f /tmp/rm12_survey* /tmp/rm12_picks.txt 2>/dev/null || true
+    echo "[*] Passively scanning ($scan_args) for ${dur}s..."
+    run_kali timeout -k 2 "$dur" airodump-ng $scan_args --write-interval 1 --output-format csv -w /tmp/rm12_survey wlan0 >/dev/null 2>&1 || true
+
+    run_kali /usr/bin/python3 - << 'PYEOF'
+import csv, os
+from collections import Counter
+
+csv_path = "/tmp/rm12_survey-01.csv"
+picks_path = "/tmp/rm12_picks.txt"
+if not os.path.exists(csv_path):
+    print("[!] No survey CSV captured.")
+    raise SystemExit(0)
+
+aps = {}
+chan_counts = Counter()
+client_counts = Counter()
+section = "ap"
+
+with open(csv_path, "r", encoding="utf-8", errors="ignore") as f:
+    for row in csv.reader(f):
+        if not row:
+            continue
+        first = row[0].strip()
+        if first == "BSSID":
+            section = "ap"
+            continue
+        if first == "Station MAC":
+            section = "sta"
+            continue
+        if section == "ap" and len(row) >= 14:
+            bssid = first.upper()
+            ch = row[3].strip()
+            enc = row[5].strip()
+            pwr = row[8].strip()
+            essid = row[13].strip() or "<hidden>"
+            try:
+                ch_i = int(ch)
+            except ValueError:
+                continue
+            if ch_i <= 0:
+                continue
+            try:
+                pwr_i = int(pwr)
+            except ValueError:
+                pwr_i = -100
+            aps[bssid] = {"ch": ch_i, "pwr": pwr_i, "enc": enc, "essid": essid}
+            chan_counts[ch_i] += 1
+        elif section == "sta" and len(row) >= 6:
+            assoc = row[5].strip().upper()
+            if assoc and assoc != "(NOT ASSOCIATED)":
+                client_counts[assoc] += 1
+
+print("\n=== Channel Density (Most APs First) ===")
+if chan_counts:
+    top = [f"Ch {ch} ({cnt} APs)" for ch, cnt in chan_counts.most_common(12)]
+    print("  " + " | ".join(top))
+else:
+    print("  (no APs observed)")
+
+active = []
+for bssid, info in aps.items():
+    c = client_counts.get(bssid, 0)
+    if c > 0:
+        active.append((c, info["pwr"], info["ch"], bssid, info["enc"], info["essid"]))
+
+active.sort(key=lambda x: (-x[0], -x[1]))
+
+print(f"\n=== APs With Active Clients ({len(active)} found of {len(aps)} total APs) ===")
+if not active:
+    print("  None observed in this window — try a longer scan duration (e.g. 25-30s).")
+    raise SystemExit(0)
+
+print(f"  {'#':>2}  {'CH':>3}  {'PWR':>4}  {'CLI':>3}  {'ENC':<10}  {'BSSID':<17}  ESSID")
+print("  " + "-" * 70)
+with open(picks_path, "w") as out:
+    for idx, (c, pwr, ch, bssid, enc, essid) in enumerate(active, 1):
+        print(f"  {idx:>2}  {ch:>3}  {pwr:>4}  {c:>3}  {enc[:10]:<10}  {bssid:<17}  {essid}")
+        out.write(f"{idx}|{ch}|{bssid}|{essid}\n")
+PYEOF
+
+    local picks_file="/tmp/rm12_picks.txt"
+    [ "$IN_CHROOT" -eq 0 ] && picks_file="$CHROOT/tmp/rm12_picks.txt"
+    if [ -s "$picks_file" ]; then
+        echo ""
+        printf "Select AP # to lock channel & passively capture (or q to skip): "
+        read -r sel
+        case "$sel" in
+            ""|q|Q) ;;
+            *)
+                local line=$(awk -F'|' -v n="$sel" '$1 == n {print; exit}' "$picks_file")
+                if [ -n "$line" ]; then
+                    local ch=$(echo "$line" | cut -d'|' -f2)
+                    local bssid=$(echo "$line" | cut -d'|' -f3)
+                    local essid=$(echo "$line" | cut -d'|' -f4 | tr -cd 'A-Za-z0-9_-')
+                    [ -z "$essid" ] && essid="hidden"
+                    local ts=$(date +%Y%m%d_%H%M%S)
+                    local out="/root/captures/ap_${essid}_ch${ch}_${ts}"
+                    rm12-wifi tune "$ch"
+                    echo "[*] Locked to Ch $ch ($bssid / $essid), saving to ${out}-*.cap. Press Ctrl+C to stop."
+                    run_kali airodump-ng -c "$ch" --bssid "$bssid" -w "$out" wlan0 || true
+                else
+                    echo "[!] Invalid selection."
+                fi
+                ;;
+        esac
+    fi
+    ask_restore
+}
+
+workflow_scan() {
+    echo "Select band for Passive Spectrum Monitor (airodump-ng):"
+    echo "  [1] 2.4 GHz (bg)"
+    echo "  [2] 5 GHz (a)"
+    echo "  [3] Dual-band 2.4 + 5 GHz (abg)"
+    printf "Band [3]: "
+    read -r b
+    local band_arg="abg"
+    local init_ch="6"
+    case "${b:-3}" in
+        1) band_arg="bg"; init_ch="6" ;;
+        2) band_arg="a"; init_ch="161" ;;
+        *) band_arg="abg"; init_ch="6" ;;
+    esac
+
+    printf "Save capture to /root/captures/? [y/N]: "
+    read -r save
+    ensure_mon "$init_ch"
+    echo "[*] Starting airodump-ng (--band $band_arg). Press Ctrl+C to stop."
+    if [ "$save" = "y" ] || [ "$save" = "Y" ]; then
+        local ts=$(date +%Y%m%d_%H%M%S)
+        local out="/root/captures/scan_${band_arg}_${ts}"
+        echo "[*] Saving to $out-*.cap"
+        run_kali airodump-ng --band "$band_arg" -w "$out" wlan0 || true
+    else
+        run_kali airodump-ng --band "$band_arg" wlan0 || true
+    fi
+    ask_restore
+}
+
+workflow_locked_capture() {
+    printf "Channel to lock (e.g. 6, 36, 149, 161) [6]: "
+    read -r ch
+    ch="${ch:-6}"
+    printf "Optional BSSID filter (leave blank for all on channel): "
+    read -r bssid
+    local ts=$(date +%Y%m%d_%H%M%S)
+    local out="/root/captures/ch${ch}_${ts}"
+    ensure_mon "$ch"
+    echo "[*] Locked to channel $ch, saving to $out-*.cap. Press Ctrl+C to stop."
+    if [ -n "$bssid" ]; then
+        run_kali airodump-ng -c "$ch" --bssid "$bssid" -w "$out" wlan0 || true
+    else
+        run_kali airodump-ng -c "$ch" -w "$out" wlan0 || true
+    fi
+    ask_restore
+}
+
+workflow_selftest() {
+    echo "[*] Running Dual-Band Driver TX/RX Self-Test (5 GHz Ch 161 + 2.4 GHz Ch 6)..."
+    ensure_mon 161
+    echo "--- 5 GHz RX Health ---"
+    rm12-wifi health
+    echo "--- 5 GHz Injection Check (aireplay-ng -9) ---"
+    run_kali timeout 15 stdbuf -oL -eL aireplay-ng -9 wlan0 || true
+    echo "--- Cross-band Tune to 2.4 GHz Ch 6 ---"
+    rm12-wifi tune 6
+    echo "--- 2.4 GHz RX Health ---"
+    rm12-wifi health
+    echo "--- 2.4 GHz Injection Check (aireplay-ng -9) ---"
+    run_kali timeout 15 stdbuf -oL -eL aireplay-ng -9 wlan0 || true
+    echo "--- Companion Telemetry ---"
+    echo "tx_freq=$(cat /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null) tx_ok=$(cat /sys/module/rm12_mon_inject/parameters/tx_ok 2>/dev/null) tx_err=$(cat /sys/module/rm12_mon_inject/parameters/tx_err 2>/dev/null)"
+    ask_restore
+}
+
+show_banner() {
+    local cm="?"
+    [ -r /sys/module/qca_cld3_fig_v2/parameters/con_mode ] && cm=$(cat /sys/module/qca_cld3_fig_v2/parameters/con_mode 2>/dev/null)
+    local mode="MANAGED"
+    [ "$cm" = "4" ] && mode="MONITOR+TX"
+    local comp="off"
+    if [ -d /sys/module/rm12_mon_inject ]; then
+        local f=$(cat /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null)
+        local ok=$(cat /sys/module/rm12_mon_inject/parameters/tx_ok 2>/dev/null)
+        comp="ON (${f} MHz, tx_ok=${ok})"
+    fi
+    local ip=$(ip -4 addr show wlan0 2>/dev/null | awk '/inet / {print $2; exit}')
+    [ -z "$ip" ] && ip="none"
+
+    echo ""
+    echo "================================================"
+    echo "  rfctl — Wi-Fi 7 Playbooks & Radio Control"
+    echo "================================================"
+    echo "  Mode: $mode (con_mode=$cm) | Companion: $comp"
+    echo "  IPv4: $ip"
+    echo "------------------------------------------------"
+    echo "  PLAYBOOKS (auto-setup & auto-restore)"
+    echo "  [1] Smart Survey (Active-Client APs & Channel Density)"
+    echo "  [2] Passive Spectrum Monitor (2.4 / 5 / Both)"
+    echo "  [3] Channel-Locked Capture (save .cap)"
+    echo "  [4] Dual-Band TX/RX Self-Test (5 GHz + 2.4 GHz)"
+    echo "  [5] Auto Channel-Hopper (2g / 5g / all)"
+    echo "------------------------------------------------"
+    echo "  RADIO & DEVICE CONTROLS"
+    echo "  [6] Enable Monitor + TX (choose channel/band)"
+    echo "  [7] Tune Channel or Frequency (MHz)"
+    echo "  [8] Live RX Health Check (2s capture)"
+    echo "  [9] Restore Normal Android Wi-Fi"
+    echo "  [0] Emergency Full Driver Reset"
+    echo "  [h] Device Integrity & Safety Check (RO)"
+    echo "  [s] Detailed Status   [q] Quit"
+    echo "================================================"
+}
+
+# Non-interactive shortcut: rfctl <cmd> passes straight to rm12-wifi
+if [ -n "$1" ]; then
+    exec rm12-wifi "$@"
+fi
+
+while true; do
+    show_banner
+    printf "Select [0-9, h, s, q]: "
+    read -r choice || exit 0
+    echo ""
+    case "$choice" in
+        1) workflow_smart_survey ;;
+        2) workflow_scan ;;
+        3) workflow_locked_capture ;;
+        4) workflow_selftest ;;
+        5)
+            printf "Band [2g / 5g / all / 1,6,11] (default all): "
+            read -r band
+            printf "Dwell seconds [0.4]: "
+            read -r dwell
+            ensure_mon 6
+            rm12-wifi hop "${band:-all}" "${dwell:-0.4}" || true
+            ask_restore
+            ;;
+        6)
+            printf "Start channel or MHz (e.g. 6 or 161) [6]: "
+            read -r ch
+            rm12-wifi mon "${ch:-6}"
+            ;;
+        7)
+            printf "Enter channel (1-14, 36-165) or MHz [6]: "
+            read -r ch
+            rm12-wifi tune "${ch:-6}"
+            ;;
+        8) rm12-wifi health ;;
+        9) rm12-wifi managed ;;
+        0) rm12-wifi reset ;;
+        h|H) rm12-wifi safety ;;
+        s|S) rm12-wifi status ;;
+        q|Q) exit 0 ;;
+        *) echo "Invalid option." ;;
+    esac
+done

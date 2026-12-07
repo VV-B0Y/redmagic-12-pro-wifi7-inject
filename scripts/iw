@@ -1,0 +1,45 @@
+#!/bin/sh
+REAL_IW="/usr/sbin/iw"
+[ ! -x "$REAL_IW" ] && REAL_IW="/sbin/iw"
+
+sync_hidden_vdev() {
+    local freq="$1"
+    if [ -n "$freq" ] && [ -w /sys/module/rm12_mon_inject/parameters/tx_freq ]; then
+        echo "$freq" > /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null || true
+    fi
+}
+
+ch_to_freq() {
+    local ch="$1"
+    if [ "$ch" -ge 1 ] 2>/dev/null && [ "$ch" -le 13 ] 2>/dev/null; then
+        echo $((2407 + ch * 5))
+    elif [ "$ch" = "14" ]; then
+        echo 2484
+    elif [ "$ch" -ge 36 ] 2>/dev/null && [ "$ch" -le 177 ] 2>/dev/null; then
+        echo $((5000 + ch * 5))
+    fi
+}
+
+# Intercept: iw dev wlan0 set channel <CH> / iw dev wlan0 set freq <MHZ>
+if [ "$1" = "dev" ] && [ "$2" = "wlan0" ] && [ "$3" = "set" ]; then
+    if [ "$4" = "channel" ] && [ -n "$5" ]; then
+        "$REAL_IW" "$@"
+        rc=$?
+        f=$(ch_to_freq "$5")
+        sync_hidden_vdev "$f"
+        exit $rc
+    elif [ "$4" = "freq" ] && [ -n "$5" ]; then
+        "$REAL_IW" "$@"
+        rc=$?
+        sync_hidden_vdev "$5"
+        exit $rc
+    elif [ "$4" = "type" ] && [ "$5" = "monitor" ]; then
+        mon-on wlan0
+        exit $?
+    elif [ "$4" = "type" ] && [ "$5" = "managed" ]; then
+        mon-off wlan0
+        exit $?
+    fi
+fi
+
+exec "$REAL_IW" "$@"

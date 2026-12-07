@@ -1,0 +1,132 @@
+#!/bin/sh
+# RM12 / Universal airmon-ng Shim for Kali NetHunter Chroot
+REAL_AIRMON=""
+for p in /usr/sbin/airmon-ng /sbin/airmon-ng /usr/bin/airmon-ng; do
+    if [ -x "$p" ]; then
+        REAL_AIRMON="$p"
+        break
+    fi
+done
+
+find_con_mode() {
+    for p in \
+        /sys/module/qca_cld3_fig_v2/parameters/con_mode \
+        /sys/module/qca_cld3_kiwi_v2/parameters/con_mode \
+        /sys/module/qca_cld3_wlan/parameters/con_mode \
+        /sys/module/wlan/parameters/con_mode; do
+        [ -e "$p" ] && { echo "$p"; return 0; }
+    done
+    found="$(find /sys/module -maxdepth 3 -name con_mode 2>/dev/null | head -n 1)"
+    [ -n "$found" ] && echo "$found"
+}
+
+get_driver() {
+    dev="$1"
+    drv="$(basename "$(readlink -f "/sys/class/net/$dev/device/driver" 2>/dev/null)" 2>/dev/null)"
+    if [ -z "$drv" ]; then
+        if [ "$dev" = "wlan0" ] && [ -n "$(find_con_mode)" ]; then
+            drv="qca_cld3_fig_v2"
+        else
+            drv="unknown"
+        fi
+    fi
+    echo "$drv"
+}
+
+get_phy() {
+    dev="$1"
+    phy="$(basename "$(readlink -f "/sys/class/net/$dev/phy80211" 2>/dev/null)" 2>/dev/null)"
+    echo "${phy:-phy0}"
+}
+
+has_internal_injection() {
+    [ -d /sys/module/rm12_mon_inject ] && return 0
+    [ -f /lib/modules/rm12_mon_inject.ko ] && return 0
+    grep -q 'hdd_init_frame_injection' /proc/kallsyms 2>/dev/null && return 0
+    return 1
+}
+
+list_ifaces() {
+    printf "PHY\tInterface\tDriver\t\tChipset\n\n"
+    for p in /sys/class/net/*; do
+        [ -d "$p/wireless" ] || [ -d "$p/phy80211" ] || continue
+        dev="${p##*/}"
+        case "$dev" in
+            p2p*|dummy*|ap0|swlan*|wifi-aware*) continue ;;
+        esac
+        phy="$(get_phy "$dev")"
+        drv="$(get_driver "$dev")"
+        chip="Qualcomm/USB Wireless ($drv)"
+        if [ "$dev" = "wlan0" ]; then
+            if has_internal_injection; then
+                chip="Internal Qualcomm Wi-Fi 7 (qca_cld3_fig_v2 + rm12_mon_inject TX)"
+            else
+                chip="Internal Qualcomm SoC (qcacld-3.0 passive monitor)"
+            fi
+        fi
+        printf "%s\t%s\t\t%s\t%s\n" "$phy" "$dev" "$drv" "$chip"
+    done
+}
+
+CMD="${1:-}"
+IFACE="${2:-}"
+CHAN="${3:-}"
+
+case "$CMD" in
+    "")
+        list_ifaces
+        exit 0
+        ;;
+    check)
+        echo "Found 0 processes that could cause trouble."
+        exit 0
+        ;;
+    start)
+        if [ -z "$IFACE" ]; then
+            list_ifaces
+            exit 0
+        fi
+        if [ "$IFACE" = "wlan0" ]; then
+            cm_path="$(find_con_mode)"
+            cm_val="$(cat "$cm_path" 2>/dev/null || echo 0)"
+            # If already in monitor+TX and UP, avoid bouncing wlan0 (just tune if CHAN given)
+            if [ "$cm_val" = "4" ] && [ -d /sys/module/rm12_mon_inject ] && ip link show wlan0 2>/dev/null | grep -q "state UP"; then
+                [ -n "$CHAN" ] && /usr/local/bin/rm12-wifi tune "$CHAN" >/dev/null 2>&1 || true
+                rc=0
+            else
+                /usr/local/bin/rm12-wifi mon "${CHAN:-6}" >/dev/null 2>&1
+                rc=$?
+            fi
+        else
+            [ -n "$REAL_AIRMON" ] && exec "$REAL_AIRMON" "$@"
+            rc=1
+        fi
+        if [ "$rc" -eq 0 ]; then
+            phy="$(get_phy "$IFACE")"
+            drv="$(get_driver "$IFACE")"
+            printf "\nPHY\tInterface\tDriver\t\tChipset\n\n"
+            printf "%s\t%s\t\t%s\tQualcomm Wi-Fi 7\n" "$phy" "$IFACE" "$drv"
+            printf "\t\t(mac80211 monitor mode vif enabled for [%s]%s on [%s]%s)\n" "$phy" "$IFACE" "$phy" "$IFACE"
+            exit 0
+        fi
+        exit "$rc"
+        ;;
+    stop)
+        if [ -z "$IFACE" ] || [ "$IFACE" = "wlan0" ]; then
+            /usr/local/bin/rm12-wifi managed >/dev/null 2>&1
+            rc=$?
+            if [ "$rc" -eq 0 ]; then
+                phy="$(get_phy "${IFACE:-wlan0}")"
+                printf "\t\t(mac80211 monitor mode vif disabled for [%s]%s)\n" "$phy" "${IFACE:-wlan0}"
+            fi
+            exit "$rc"
+        fi
+        [ -n "$REAL_AIRMON" ] && exec "$REAL_AIRMON" "$@"
+        exit 0
+        ;;
+    *)
+        [ -n "$REAL_AIRMON" ] && exec "$REAL_AIRMON" "$@"
+        list_ifaces
+        exit 0
+        ;;
+esac

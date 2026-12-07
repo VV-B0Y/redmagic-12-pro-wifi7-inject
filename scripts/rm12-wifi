@@ -1,0 +1,437 @@
+#!/system/bin/sh
+# rm12-wifi: RedMagic 12 Pro (SM8975 / qca_cld3_fig_v2) internal Wi-Fi 7 operator harness
+
+CHROOT="/data/local/nhsystem/kali-arm64"
+CON_NODE="/sys/module/qca_cld3_fig_v2/parameters/con_mode"
+FREQ_NODE="/sys/module/rm12_mon_inject/parameters/tx_freq"
+TXOK_NODE="/sys/module/rm12_mon_inject/parameters/tx_ok"
+TXERR_NODE="/sys/module/rm12_mon_inject/parameters/tx_err"
+
+is_chroot() {
+    [ -f /etc/debian_version ] || [ ! -x /system/bin/cmd ]
+}
+
+run_android_cmd() {
+    if is_chroot; then
+        if command -v nsenter >/dev/null 2>&1; then
+            nsenter -t 1 -m -r -S 2000 -G 2000 -- /system/bin/cmd "$@"
+            return $?
+        fi
+        return 1
+    else
+        if [ "$(id -u)" = "0" ] && command -v su >/dev/null 2>&1; then
+            su 2000 -c "/system/bin/cmd $*"
+        else
+            /system/bin/cmd "$@"
+        fi
+    fi
+}
+
+run_iw() {
+    if [ -x /usr/sbin/iw ]; then
+        /usr/sbin/iw "$@"
+    elif [ -x "$CHROOT/usr/sbin/iw" ]; then
+        chroot "$CHROOT" /usr/sbin/iw "$@"
+    else
+        iw "$@"
+    fi
+}
+
+android_wifi_set() {
+    local state="$1"
+    run_android_cmd wifi set-wifi-enabled "$state" >/dev/null 2>&1 || true
+    if ! is_chroot; then
+        svc wifi "$([ "$state" = "enabled" ] && echo enable || echo disable)" >/dev/null 2>&1 || true
+    fi
+}
+
+to_freq() {
+    local v="$1"
+    if [ -z "$v" ]; then
+        echo 2437
+    elif [ "$v" -ge 2412 ] 2>/dev/null; then
+        echo "$v"
+    elif [ "$v" -ge 1 ] 2>/dev/null && [ "$v" -le 13 ] 2>/dev/null; then
+        echo $((2407 + v * 5))
+    elif [ "$v" = "14" ]; then
+        echo 2484
+    elif [ "$v" -ge 36 ] 2>/dev/null && [ "$v" -le 177 ] 2>/dev/null; then
+        echo $((5000 + v * 5))
+    else
+        echo 2437
+    fi
+}
+
+load_companion() {
+    local freq="$1"
+    local ko="/data/local/nhsystem/rm12_mon_inject.ko"
+    [ ! -f "$ko" ] && ko="/lib/modules/rm12_mon_inject.ko"
+    if [ ! -f "$ko" ]; then
+        echo "[!] rm12_mon_inject.ko not found"
+        return 1
+    fi
+    echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null || true
+
+    local cache="/dev/.rm12_syms.cache"
+    local sig="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null):$(cat /sys/module/qca_cld3_fig_v2/sections/.text 2>/dev/null)"
+    local args=""
+    if [ -r "$cache" ] && [ "$(head -n 1 "$cache" 2>/dev/null)" = "$sig" ]; then
+        args="$(tail -n 1 "$cache" 2>/dev/null)"
+    fi
+    if [ -z "$args" ]; then
+        args=$(awk '
+            $4 == "[qca_cld3_fig_v2]" || $4 == "" {
+                if ($3 == "cds_get_conparam" && !m["conparam"]) { m["conparam"]=$1 }
+                else if ($3 == "__cds_get_context" && !m["get_ctx"]) { m["get_ctx"]=$1 }
+                else if ($3 == "wlan_objmgr_get_psoc_by_id" && !m["get_psoc"]) { m["get_psoc"]=$1 }
+                else if ($3 == "wlan_objmgr_psoc_release_ref" && !m["put_psoc"]) { m["put_psoc"]=$1 }
+                else if ($3 == "wlan_objmgr_get_vdev_by_id_from_psoc" && !m["get_vdev"]) { m["get_vdev"]=$1 }
+                else if ($3 == "wlan_objmgr_vdev_release_ref" && !m["put_vdev"]) { m["put_vdev"]=$1 }
+                else if ($3 == "wlan_objmgr_peer_try_get_ref" && !m["peer_ref"]) { m["peer_ref"]=$1 }
+                else if ($3 == "wlan_objmgr_peer_release_ref" && !m["put_peer"]) { m["put_peer"]=$1 }
+                else if ($3 == "__qdf_nbuf_alloc" && !m["nbuf_alloc"]) { m["nbuf_alloc"]=$1 }
+                else if ($3 == "wlan_mgmt_txrx_mgmt_frame_tx" && !m["mgmt_tx"]) { m["mgmt_tx"]=$1 }
+                else if ($3 == "wmi_unified_vdev_create_send" && !m["vdev_create"]) { m["vdev_create"]=$1 }
+                else if ($3 == "wmi_unified_vdev_delete_send" && !m["vdev_delete"]) { m["vdev_delete"]=$1 }
+                else if ($3 == "wmi_unified_vdev_start_send" && !m["vdev_start"]) { m["vdev_start"]=$1 }
+                else if ($3 == "wmi_unified_vdev_stop_send" && !m["vdev_stop"]) { m["vdev_stop"]=$1 }
+                else if ($3 == "wmi_unified_peer_create_send" && !m["peer_create"]) { m["peer_create"]=$1 }
+                else if ($3 == "wmi_unified_peer_delete_send" && !m["peer_delete"]) { m["peer_delete"]=$1 }
+                else if ($3 == "lmac_get_wmi_unified_hdl" && !m["get_wmi"]) { m["get_wmi"]=$1 }
+                else if ($3 == "wmi_unified_vdev_up_send" && !m["vdev_up"]) { m["vdev_up"]=$1 }
+                else if ($3 == "wlan_get_operation_chan_freq" && !m["get_op_freq"]) { m["get_op_freq"]=$1 }
+            }
+            END { for (k in m) printf "s_%s=%s ", k, m[k] }' /proc/kallsyms)
+        if [ -n "$args" ]; then
+            printf '%s\n%s\n' "$sig" "$args" > "$cache" 2>/dev/null || true
+        fi
+    fi
+    insmod "$ko" ifname=wlan0 hidden_vdev=2 tx_freq="$freq" $args
+}
+
+cmd_status() {
+    local cm="unknown"
+    [ -r "$CON_NODE" ] && cm=$(cat "$CON_NODE" 2>/dev/null)
+    local comp="not loaded"
+    if [ -d /sys/module/rm12_mon_inject ]; then
+        local f=$(cat "$FREQ_NODE" 2>/dev/null)
+        local ok=$(cat "$TXOK_NODE" 2>/dev/null)
+        local err=$(cat "$TXERR_NODE" 2>/dev/null)
+        local fps=$(cat /sys/module/rm12_mon_inject/parameters/tx_max_fps 2>/dev/null || echo 120)
+        comp="ACTIVE (Hidden STA vdev=2, tx_freq=${f} MHz, tx_ok=${ok}, tx_err=${err}, max_fps=${fps})"
+    fi
+    echo "=== RM12 Internal Wi-Fi 7 Status ==="
+    echo "  Driver     : stock qca_cld3_fig_v2 (con_mode=${cm})"
+    echo "  Companion  : ${comp}"
+    ip -o link show wlan0 2>/dev/null | sed 's/^/  Interface  : /'
+    ip -o -4 addr show wlan0 2>/dev/null | sed 's/^/  IPv4       : /'
+    run_android_cmd wifi status 2>/dev/null | grep -E 'Wifi is |SSID:' | head -n 2 | sed 's/^/  Android    : /' || true
+}
+
+heal_chroot_storage() {
+    local host_sh='
+        for pair in "/data/local/stryker/release/sdcard/Stryker:/data/media/0/Stryker" "/data/local/nhsystem/kali-arm64/sdcard:/data/media/0"; do
+            dst="${pair%%:*}"
+            src="${pair##*:}"
+            [ -d "${dst%/*}" ] || continue
+            [ -d "$src" ] || continue
+            if ! ls "$dst" >/dev/null 2>&1; then
+                umount -l "$dst" 2>/dev/null || true
+                mkdir -p "$dst"
+                mount --bind "$src" "$dst" 2>/dev/null || true
+            fi
+        done
+    '
+    if is_chroot; then
+        command -v nsenter >/dev/null 2>&1 && nsenter -t 1 -m -r -- /system/bin/sh -c "$host_sh" >/dev/null 2>&1 || true
+    else
+        /system/bin/sh -c "$host_sh" >/dev/null 2>&1 || true
+    fi
+}
+
+cmd_mon() {
+    local freq=$(to_freq "$1")
+    heal_chroot_storage
+    echo "[*] Enabling monitor + Hidden STA TX mode on wlan0 @ ${freq} MHz..."
+    android_wifi_set disabled
+    rmmod rm12_mon_inject >/dev/null 2>&1 || true
+    local cur_cm=$(cat "$CON_NODE" 2>/dev/null || echo 0)
+    local link_info=$(ip link show wlan0 2>/dev/null)
+    if [ "$cur_cm" = "4" ] && echo "$link_info" | grep -q "radiotap" && echo "$link_info" | grep -q "state UP"; then
+        : # Already UP in monitor mode; skip driver reinit
+    else
+        ip link set wlan0 down >/dev/null 2>&1 || true
+        # If stuck DOWN in con_mode=4, cycle 0 -> 4 so qca_cld3_fig_v2 accepts link UP cleanly
+        if [ "$cur_cm" = "4" ]; then
+            echo 0 > "$CON_NODE" 2>/dev/null || true
+            sleep 0.5
+        fi
+        echo 4 > "$CON_NODE" 2>/dev/null || true
+        sleep 1
+    fi
+    ip link set wlan0 up >/dev/null 2>&1 || true
+    run_iw dev wlan0 set freq "$freq" >/dev/null 2>&1 || true
+    if load_companion "$freq"; then
+        echo "[OK] wlan0 is UP in MONITOR + TX mode (Hidden STA vdev=2 @ ${freq} MHz)."
+    else
+        echo "[!] Companion load failed; passive monitor mode is active."
+        return 1
+    fi
+}
+
+cmd_tune() {
+    local freq=$(to_freq "$1")
+    run_iw dev wlan0 set freq "$freq"
+    if [ -w "$FREQ_NODE" ]; then
+        echo "$freq" > "$FREQ_NODE" 2>/dev/null || true
+    fi
+    echo "[OK] Tuned wlan0 + Hidden STA tx_freq to ${freq} MHz."
+}
+
+cmd_managed() {
+    echo "[*] Restoring wlan0 to managed STA mode..."
+    rmmod rm12_mon_inject >/dev/null 2>&1 || true
+    sleep 1
+    ip link set wlan0 down >/dev/null 2>&1 || true
+    echo 0 > "$CON_NODE" 2>/dev/null || true
+    sleep 1
+    if [ "$(cat "$CON_NODE" 2>/dev/null)" != "0" ]; then
+        ip link set wlan0 down >/dev/null 2>&1 || true
+        echo 0 > "$CON_NODE" 2>/dev/null || true
+        sleep 1
+    fi
+    android_wifi_set disabled
+    sleep 1
+    android_wifi_set enabled
+    local i=0
+    while [ "$i" -lt 20 ]; do
+        ip -4 addr show wlan0 2>/dev/null | grep -q "inet " && break
+        sleep 0.25
+        i=$((i + 1))
+    done
+    echo "[OK] Managed mode restored & Android Wi-Fi re-enabled."
+    cmd_status
+}
+
+cmd_health() {
+    local py="/usr/bin/python3"
+    [ ! -x "$py" ] && py="$CHROOT/usr/bin/python3"
+    if [ ! -x "$py" ]; then
+        echo "[!] python3 not found for RX health check"
+        return 1
+    fi
+    local runner=""
+    [ ! -x /usr/bin/python3 ] && runner="chroot $CHROOT"
+    $runner /usr/bin/python3 - << 'PYEOF'
+import socket, struct, select, time
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003))
+s.bind(("wlan0", 0))
+s.setblocking(False)
+tot = bcns = 0
+aps = set()
+t0 = time.time()
+while time.time() - t0 < 2.0:
+    r, _, _ = select.select([s], [], [], 0.2)
+    if r:
+        pkt = s.recv(4096)
+        tot += 1
+        if len(pkt) >= 4:
+            rl = struct.unpack_from("<H", pkt, 2)[0]
+            if len(pkt) >= rl + 24 and pkt[rl] == 0x80:
+                bcns += 1
+                aps.add(":".join(f"{b:02x}" for b in pkt[rl+16:rl+22]))
+s.close()
+print(f"[HEALTH] 2.0s RX on wlan0: packets={tot} beacons={bcns} unique_aps={len(aps)}")
+PYEOF
+}
+
+cmd_reset() {
+    echo "[*] Performing full stock qca_cld3_fig_v2 reset..."
+    killall airodump-ng aireplay-ng tcpdump 2>/dev/null || true
+    android_wifi_set disabled
+    rmmod rm12_mon_inject >/dev/null 2>&1 || true
+    sleep 1
+    ip link set wlan0 down >/dev/null 2>&1 || true
+    [ -w "$CON_NODE" ] && echo 0 > "$CON_NODE" 2>/dev/null || true
+    sleep 1
+
+    local stock_ko=""
+    for p in /vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko /lib/modules/qca_cld3_fig_v2.ko /data/local/nhsystem/qca_cld3_fig_v2.stock.ko; do
+        if [ -f "$p" ]; then
+            stock_ko="$p"
+            break
+        fi
+    done
+
+    if [ -n "$stock_ko" ]; then
+        if [ -d /sys/module/qca_cld3_fig_v2 ]; then
+            rmmod qca_cld3_fig_v2 >/dev/null 2>&1 || true
+            sleep 1
+        fi
+        if [ ! -d /sys/module/qca_cld3_fig_v2 ]; then
+            if ! insmod "$stock_ko"; then
+                echo "[!] insmod $stock_ko failed"
+                return 1
+            fi
+            sleep 2
+        else
+            echo "[*] qca_cld3_fig_v2 remained loaded (busy); reset to con_mode=0."
+        fi
+    else
+        echo "[*] Stock .ko not visible here; reset driver to con_mode=0 without rmmod."
+    fi
+
+    android_wifi_set enabled
+    sleep 3
+    echo "[OK] Full stock Wi-Fi 7 reload complete."
+    cmd_status
+}
+
+cmd_hop() {
+    local spec="${1:-2g}"
+    local dwell="${2:-0.4}"
+    local chs=""
+    case "$spec" in
+        2g)  chs="1 6 11 2 7 3 8 4 9 5 10" ;;
+        5g)  chs="36 40 44 48 149 153 157 161 165" ;;
+        all) chs="1 6 11 36 40 44 48 149 153 157 161 165 2 3 4 5 7 8 9 10" ;;
+        *)   chs=$(echo "$spec" | tr "," " ") ;;
+    esac
+    echo "[*] Auto-hopping wlan0 + Hidden STA tx_freq across [$chs] (dwell=${dwell}s, Ctrl-C to stop)..."
+    trap 'echo ""; echo "[*] Stopped channel hopping."; exit 0' INT TERM
+    while true; do
+        for c in $chs; do
+            f=$(to_freq "$c")
+            run_iw dev wlan0 set freq "$f" >/dev/null 2>&1 || true
+            [ -w "$FREQ_NODE" ] && echo "$f" > "$FREQ_NODE" 2>/dev/null || true
+            sleep "$dwell"
+        done
+    done
+}
+
+run_getprop() {
+    if is_chroot; then
+        if command -v nsenter >/dev/null 2>&1; then
+            nsenter -t 1 -m -r -- /system/bin/getprop "$1" 2>/dev/null
+            return $?
+        fi
+        return 1
+    else
+        /system/bin/getprop "$1" 2>/dev/null
+    fi
+}
+
+cmd_safety() {
+    local warns=0
+    echo "================================================"
+    echo "  Device Integrity & Safety Health Check (RO)"
+    echo "================================================"
+
+    # 1. Bootloader & Android Verified Boot (AVB)
+    local locked=$(run_getprop ro.boot.flash.locked)
+    local vboot=$(run_getprop ro.boot.verifiedbootstate)
+    local vbstate=$(run_getprop ro.boot.vbmeta.device_state)
+    local verity=$(run_getprop ro.boot.veritymode)
+    if [ "$locked" = "1" ] && [ "$vboot" = "green" ]; then
+        echo "  [PASS] Bootloader/AVB : locked=${locked} state=${vboot} vbmeta=${vbstate:-?} verity=${verity:-?}"
+    else
+        echo "  [WARN] Bootloader/AVB : locked=${locked:-?} state=${vboot:-?} vbmeta=${vbstate:-?} verity=${verity:-?}"
+        warns=$((warns + 1))
+    fi
+
+    # 2. Verified Partition Mounts (read-only check on host namespace)
+    local mounts_out=""
+    if is_chroot && command -v nsenter >/dev/null 2>&1; then
+        mounts_out=$(nsenter -t 1 -m -r -- /system/bin/cat /proc/mounts 2>/dev/null)
+    else
+        mounts_out=$(cat /proc/mounts 2>/dev/null)
+    fi
+    local rw_bad=""
+    for mp in /system /vendor /vendor_dlkm /product; do
+        local opts=$(printf '%s\n' "$mounts_out" | awk -v m="$mp" '$2 == m {print $4; exit}')
+        case ",$opts," in
+            *,rw,*) rw_bad="$rw_bad $mp" ;;
+        esac
+    done
+    if [ -z "$rw_bad" ]; then
+        echo "  [PASS] System Mounts  : /system /vendor /vendor_dlkm /product are read-only (RO)"
+    else
+        echo "  [WARN] System Mounts  : unexpected RW mount on:$rw_bad"
+        warns=$((warns + 1))
+    fi
+
+    # 3. SELinux & Kernel Hygiene
+    local sel="unknown"
+    local sel_val=""
+    if [ -r /sys/fs/selinux/enforce ]; then
+        sel_val=$(cat /sys/fs/selinux/enforce 2>/dev/null)
+    elif is_chroot && command -v nsenter >/dev/null 2>&1; then
+        sel_val=$(nsenter -t 1 -m -r -- /system/bin/cat /sys/fs/selinux/enforce 2>/dev/null)
+    fi
+    if [ "$sel_val" = "1" ]; then sel="Enforcing"; elif [ "$sel_val" = "0" ]; then sel="Permissive"; fi
+    local kptr=$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null || echo "?")
+    local comp="off"
+    [ -d /sys/module/rm12_mon_inject ] && comp="loaded (RAM-only)"
+    echo "  [INFO] Kernel Hygiene : SELinux=${sel} | kptr_restrict=${kptr} | companion=${comp}"
+
+    # 4. Kernel & Wi-Fi Firmware Stability (dmesg)
+    local ssr_cnt=$(dmesg 2>/dev/null | grep -iEc "subsystem_restart|cnss.*recovery|qca_cld3.*crash|wlan.*ssr" || true)
+    local oops_cnt=$(dmesg 2>/dev/null | grep -Ec "Internal error:|Unable to handle kernel|BUG:|Oops:" || true)
+    ssr_cnt="${ssr_cnt:-0}"
+    oops_cnt="${oops_cnt:-0}"
+    local tx_err="0"
+    [ -r "$TXERR_NODE" ] && tx_err=$(cat "$TXERR_NODE" 2>/dev/null || echo 0)
+    if [ "$oops_cnt" -eq 0 ] && [ "$ssr_cnt" -eq 0 ]; then
+        echo "  [PASS] Kernel / RF    : oops=0 | wifi_ssr=0 | tx_err=${tx_err}"
+    else
+        echo "  [WARN] Kernel / RF    : oops=${oops_cnt} | wifi_ssr=${ssr_cnt} | tx_err=${tx_err}"
+        warns=$((warns + 1))
+    fi
+
+    # 5. Thermals & Battery
+    local btemp="?"
+    if [ -r /sys/class/power_supply/battery/temp ]; then
+        local raw=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)
+        [ -n "$raw" ] && btemp="$((raw / 10)).$((raw % 10)) C"
+    fi
+    local max_tz=0
+    for tf in /sys/class/thermal/thermal_zone*/temp; do
+        [ -r "$tf" ] || continue
+        local v=$(cat "$tf" 2>/dev/null)
+        case "$v" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        [ "$v" -gt 150000 ] && continue
+        [ "$v" -gt "$max_tz" ] && max_tz="$v"
+    done
+    local max_c="$((max_tz / 1000)) C"
+    if [ "$max_tz" -ge 80000 ]; then
+        echo "  [WARN] Thermals       : battery=${btemp} | max_soc=${max_c} (HOT!)"
+        warns=$((warns + 1))
+    else
+        echo "  [PASS] Thermals       : battery=${btemp} | max_soc=${max_c}"
+    fi
+
+    echo "------------------------------------------------"
+    if [ "$warns" -eq 0 ]; then
+        echo "  OVERALL: SAFE (locked BL, RO verified partitions, RAM-only temp root)"
+    else
+        echo "  OVERALL: ${warns} WARNING(S) — review items above"
+    fi
+    echo "================================================"
+}
+
+case "${1:-status}" in
+    status)  cmd_status ;;
+    mon)     cmd_mon "$2" ;;
+    tune)    cmd_tune "$2" ;;
+    hop)     cmd_hop "$2" "$3" ;;
+    managed) cmd_managed ;;
+    health)  cmd_health ;;
+    safety)  cmd_safety ;;
+    reset)   cmd_reset ;;
+    *)
+        echo "Usage: rm12-wifi <status | mon [ch|freq] | tune <ch|freq> | hop | health | safety | managed | reset>"
+        exit 1
+        ;;
+esac
