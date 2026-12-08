@@ -1,0 +1,65 @@
+#!/system/bin/sh
+# Control CLI for RM12 Auto-Managed Wi-Fi Watchdog
+set -e
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec su -c "/data/adb/ksu/bin/rm12-watchdog $*"
+fi
+
+CONF=/data/local/nhsystem/rm12_watchdog.conf
+PIDFILE=/data/local/tmp/rm12_watchdog.pid
+STATEFILE=/data/local/tmp/rm12_watchdog.state
+LOGFILE=/data/local/tmp/rm12_watchdog.log
+
+ensure_conf() {
+  if [ ! -f "$CONF" ]; then
+    printf 'ENABLED=1\nTIMEOUT_SEC=1800\nCHECK_INTERVAL=30\n' > "$CONF"
+  fi
+}
+
+start_daemon() {
+  if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    return 0
+  fi
+  setsid /data/adb/ksu/bin/rm12-mon-watchdog </dev/null >/dev/null 2>&1 &
+  sleep 1
+}
+
+ensure_conf
+. "$CONF"
+
+case "${1:-status}" in
+  on|enable|start)
+    sed -i 's/^ENABLED=.*/ENABLED=1/' "$CONF"
+    start_daemon
+    echo "[OK] RM12 monitor watchdog ENABLED (timeout: $((TIMEOUT_SEC / 60)) min)."
+    ;;
+  off|disable|stop)
+    sed -i 's/^ENABLED=.*/ENABLED=0/' "$CONF"
+    echo "[OK] RM12 monitor watchdog DISABLED."
+    ;;
+  set)
+    MINS="${2:-}"
+    case "$MINS" in
+      ''|*[!0-9]*) echo "Usage: rm12-watchdog set <minutes>" >&2; exit 1 ;;
+    esac
+    SECS=$((MINS * 60))
+    sed -i "s/^TIMEOUT_SEC=.*/TIMEOUT_SEC=$SECS/" "$CONF"
+    start_daemon
+    echo "[OK] Watchdog timeout set to ${MINS} min (${SECS}s)."
+    ;;
+  log)
+    tail -n 20 "$LOGFILE" 2>/dev/null || echo "(no log yet)"
+    ;;
+  status|*)
+    ALIVE="stopped"
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+      ALIVE="running (PID $(cat "$PIDFILE"))"
+    fi
+    echo "=== RM12 Auto-Managed Watchdog ==="
+    echo "  Daemon  : $ALIVE"
+    echo "  Enabled : $ENABLED"
+    echo "  Timeout : $((TIMEOUT_SEC / 60)) min (${TIMEOUT_SEC}s)"
+    [ -f "$STATEFILE" ] && echo "  State   : $(cat "$STATEFILE")"
+    ;;
+esac

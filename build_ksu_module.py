@@ -58,7 +58,7 @@ if [ -f /vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko ] && [ ! -f /data/local/nhsy
 fi
 
 # 3. Install Android root binaries (/data/adb/ksu/bin)
-for f in rm12-wifi rfctl mon-on mon-off; do
+for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog; do
     [ -f "$PAYLOAD/$f" ] || continue
     rm -f "/data/adb/ksu/bin/$f"
     cp -f "$PAYLOAD/$f" "/data/adb/ksu/bin/$f"
@@ -80,9 +80,11 @@ sync_chroot() {
             cp -f /data/local/nhsystem/rm12_mon_inject.ko "$moddir/rm12_mon_inject.ko"
     fi
     if [ -f /data/local/nhsystem/qca_cld3_fig_v2.stock.ko ]; then
-        rm -f "$moddir/qca_cld3_fig_v2.ko"
+        rm -f "$moddir/qca_cld3_fig_v2.ko" "$moddir/qca_cld3_fig_v2.stock.ko"
         ln /data/local/nhsystem/qca_cld3_fig_v2.stock.ko "$moddir/qca_cld3_fig_v2.ko" 2>/dev/null || \
             cp -f /data/local/nhsystem/qca_cld3_fig_v2.stock.ko "$moddir/qca_cld3_fig_v2.ko"
+        ln /data/local/nhsystem/qca_cld3_fig_v2.stock.ko "$moddir/qca_cld3_fig_v2.stock.ko" 2>/dev/null || \
+            cp -f /data/local/nhsystem/qca_cld3_fig_v2.stock.ko "$moddir/qca_cld3_fig_v2.stock.ko"
     fi
     for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool; do
         [ -f "$PAYLOAD/$f" ] || continue
@@ -91,11 +93,17 @@ sync_chroot() {
         sed -i '1s|#!/system/bin/sh|#!/bin/sh|' "$root/usr/local/bin/$f"
         chmod 755 "$root/usr/local/bin/$f"
     done
-    rm -f "$root/usr/local/bin/rm12"
+    rm -f "$root/usr/local/bin/rm12" "$root/usr/local/bin/rm12-watchdog"
     ln -s rfctl "$root/usr/local/bin/rm12"
+    cat > "$root/usr/local/bin/rm12-watchdog" <<'WD_EOF'
+#!/bin/sh
+exec nsenter -t 1 -m -r -- /data/adb/ksu/bin/rm12-watchdog "$@"
+WD_EOF
+    chmod 755 "$root/usr/local/bin/rm12-watchdog"
 }
 
 sync_chroot "$KALI" "$KALI/lib/modules"
+sync_chroot "$STRYKER" "$STRYKER/lib/modules"
 sync_chroot "$STRYKER" "$STRYKER/usr/lib/modules"
 """
 
@@ -120,12 +128,14 @@ SERVICE_SH = r"""#!/system/bin/sh
 MODDIR="${0%/*}"
 sleep 5
 MODDIR="$MODDIR" sh "$MODDIR/sync_payload.sh" >/dev/null 2>&1 || true
+[ -x /data/adb/ksu/bin/rm12-mon-watchdog ] && setsid /data/adb/ksu/bin/rm12-mon-watchdog </dev/null >/dev/null 2>&1 &
 """
 
 ACTION_SH = r"""#!/system/bin/sh
 # KernelSU Manager Action (▶) button: run read-only device safety + radio status check
 MODDIR="${0%/*}"
 MODDIR="$MODDIR" sh "$MODDIR/sync_payload.sh" >/dev/null 2>&1 || true
+[ -x /data/adb/ksu/bin/rm12-mon-watchdog ] && setsid /data/adb/ksu/bin/rm12-mon-watchdog </dev/null >/dev/null 2>&1 &
 /data/adb/ksu/bin/rfctl safety
 echo ""
 /data/adb/ksu/bin/rfctl status
@@ -143,7 +153,7 @@ for root in /data/local/nhsystem/kali-arm64 /data/local/stryker/release; do
 done
 """
 
-PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool"]
+PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "rm12-mon-watchdog", "rm12-watchdog"]
 
 
 def add_text(zf, arcname, text, mode=0o755):

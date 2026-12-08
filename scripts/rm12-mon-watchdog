@@ -1,0 +1,63 @@
+#!/system/bin/sh
+# RM12 Pro Auto-Managed Wi-Fi Watchdog
+# Automatically runs `rm12-wifi managed` if wlan0 stays in monitor mode (con_mode=4)
+# with no active monitor-mode jobs (/proc/net/packet AF_PACKET sockets on wlan0,
+# known capture tools, or foreground Stryker) for TIMEOUT_SEC (default 1800s = 30m).
+
+CONF=/data/local/nhsystem/rm12_watchdog.conf
+PIDFILE=/data/local/tmp/rm12_watchdog.pid
+STATEFILE=/data/local/tmp/rm12_watchdog.state
+LOGFILE=/data/local/tmp/rm12_watchdog.log
+CON_MODE=/sys/module/qca_cld3_fig_v2/parameters/con_mode
+
+echo $$ > "$PIDFILE"
+
+load_conf() {
+  ENABLED=1
+  TIMEOUT_SEC=1800
+  CHECK_INTERVAL=30
+  [ -f "$CONF" ] && . "$CONF"
+}
+
+is_mon_busy() {
+  IFIDX="$(cat /sys/class/net/wlan0/ifindex 2>/dev/null || echo -1)"
+  if [ "$IFIDX" != "-1" ] && [ -r /proc/net/packet ]; then
+    if awk -v idx="$IFIDX" 'NR>1 && ($5 == idx) { found=1; exit 0 } END { exit !found }' /proc/net/packet 2>/dev/null; then
+      return 0
+    fi
+  fi
+  if pgrep -f '(airodump-ng|aireplay-ng|wifite|bettercap|hcxdumptool|kismet|mdk4|reaver|bully|wash|tcpdump|tshark|airgeddon|eaphammer|besside-ng|scapy)' >/dev/null 2>&1; then
+    return 0
+  fi
+  if dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity' | grep -q 'com.zalexdev.stryker'; then
+    return 0
+  fi
+  return 1
+}
+
+IDLE=0
+echo "$(date '+%Y-%m-%d %H:%M:%S') [start] watchdog PID=$$ (AF_PACKET + procs + Stryker)" >> "$LOGFILE"
+
+while true; do
+  load_conf
+  MODE="$(cat "$CON_MODE" 2>/dev/null || echo 0)"
+  if [ "$ENABLED" != "1" ] || [ "$MODE" != "4" ]; then
+    IDLE=0
+    echo "enabled=$ENABLED mode=$MODE idle=0 timeout=$TIMEOUT_SEC" > "$STATEFILE"
+  else
+    if is_mon_busy; then
+      IDLE=0
+      echo "enabled=$ENABLED mode=$MODE idle=0 timeout=$TIMEOUT_SEC busy=1" > "$STATEFILE"
+    else
+      IDLE=$((IDLE + CHECK_INTERVAL))
+      echo "enabled=$ENABLED mode=$MODE idle=$IDLE timeout=$TIMEOUT_SEC busy=0" > "$STATEFILE"
+      if [ "$IDLE" -ge "$TIMEOUT_SEC" ]; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') [revert] idle ${IDLE}s >= ${TIMEOUT_SEC}s in con_mode=4 -> running rm12-wifi managed" >> "$LOGFILE"
+        /data/adb/ksu/bin/rm12-wifi managed >> "$LOGFILE" 2>&1 || true
+        IDLE=0
+        echo "enabled=$ENABLED mode=0 idle=0 timeout=$TIMEOUT_SEC reverted=$(date '+%H:%M:%S')" > "$STATEFILE"
+      fi
+    fi
+  fi
+  sleep "$CHECK_INTERVAL"
+done
