@@ -58,7 +58,7 @@ if [ -f /vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko ] && [ ! -f /data/local/nhsy
 fi
 
 # 3. Install Android root binaries (/data/adb/ksu/bin)
-for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog; do
+for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init; do
     [ -f "$PAYLOAD/$f" ] || continue
     rm -f "/data/adb/ksu/bin/$f"
     cp -f "$PAYLOAD/$f" "/data/adb/ksu/bin/$f"
@@ -93,13 +93,17 @@ sync_chroot() {
         sed -i '1s|#!/system/bin/sh|#!/bin/sh|' "$root/usr/local/bin/$f"
         chmod 755 "$root/usr/local/bin/$f"
     done
-    rm -f "$root/usr/local/bin/rm12" "$root/usr/local/bin/rm12-watchdog"
+    rm -f "$root/usr/local/bin/rm12" "$root/usr/local/bin/rm12-watchdog" "$root/usr/local/bin/rm12-init"
     ln -s rfctl "$root/usr/local/bin/rm12"
     cat > "$root/usr/local/bin/rm12-watchdog" <<'WD_EOF'
 #!/bin/sh
 exec nsenter -t 1 -m -r -- /data/adb/ksu/bin/rm12-watchdog "$@"
 WD_EOF
-    chmod 755 "$root/usr/local/bin/rm12-watchdog"
+    cat > "$root/usr/local/bin/rm12-init" <<'INIT_EOF'
+#!/bin/sh
+exec nsenter -t 1 -m -r -- /data/adb/ksu/bin/rm12-init "$@"
+INIT_EOF
+    chmod 755 "$root/usr/local/bin/rm12-watchdog" "$root/usr/local/bin/rm12-init"
 }
 
 sync_chroot "$KALI" "$KALI/lib/modules"
@@ -153,7 +157,7 @@ for root in /data/local/nhsystem/kali-arm64 /data/local/stryker/release; do
 done
 """
 
-PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "rm12-mon-watchdog", "rm12-watchdog"]
+PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "rm12-mon-watchdog", "rm12-watchdog", "rm12-init"]
 
 
 def add_text(zf, arcname, text, mode=0o755):

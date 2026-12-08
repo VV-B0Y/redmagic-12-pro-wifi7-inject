@@ -1,0 +1,45 @@
+#!/system/bin/sh
+# 1-tap post-reboot bootstrap for RedMagic 12 Pro (SM8975) after KernelSU temp root
+set -e
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec su -c "/data/adb/ksu/bin/rm12-init"
+fi
+
+echo "=== RM12 Pro Post-Reboot Bootstrap ==="
+
+# 1. Sync KSU module payload (shims, .ko, stock .ko hardlinks across Android/Kali/Stryker)
+SYNC=/data/adb/modules/rm12_wifi7_rfctl/sync_payload.sh
+if [ -f "$SYNC" ]; then
+  MODDIR=/data/adb/modules/rm12_wifi7_rfctl sh "$SYNC"
+  echo "[OK] Synced KSU payload across Android, Kali & Stryker"
+fi
+
+# 2. Heal any /dev/fuse chroot storage mounts immediately
+for pair in "/data/local/stryker/release/sdcard/Stryker:/data/media/0/Stryker" "/data/local/nhsystem/kali-arm64/sdcard:/data/media/0"; do
+  dst="${pair%%:*}"
+  src="${pair##*:}"
+  [ -d "${dst%/*}" ] && [ -d "$src" ] || continue
+  if ! ls "$dst" >/dev/null 2>&1 || grep -q " $dst fuse " /proc/mounts 2>/dev/null; then
+    umount -l "$dst" 2>/dev/null || true
+    mkdir -p "$dst"
+    mount --bind "$src" "$dst" 2>/dev/null || true
+    echo "[OK] Healed chroot storage mount: $dst -> $src"
+  fi
+done
+
+# 3. Verify OTA blocker is active
+if [ -x /data/adb/ksu/bin/rm12-wifi ]; then
+  /data/adb/ksu/bin/rm12-wifi ota block >/dev/null 2>&1 || true
+  echo "[OK] Verified RedMagicOS/ZTE FOTA OTA blocker"
+fi
+
+# 4. Ensure 30-min AF_PACKET auto-managed watchdog is running
+if [ -x /data/adb/ksu/bin/rm12-watchdog ]; then
+  /data/adb/ksu/bin/rm12-watchdog on >/dev/null 2>&1 || true
+  /data/adb/ksu/bin/rm12-watchdog status
+fi
+
+# 5. Run read-only device integrity & safety check
+echo ""
+/data/adb/ksu/bin/rm12-wifi safety

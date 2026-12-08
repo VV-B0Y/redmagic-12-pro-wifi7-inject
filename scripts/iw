@@ -23,15 +23,25 @@ ch_to_freq() {
 # Intercept: iw dev wlan0 set channel <CH> / iw dev wlan0 set freq <MHZ>
 if [ "$1" = "dev" ] && [ "$2" = "wlan0" ] && [ "$3" = "set" ]; then
     if [ "$4" = "channel" ] && [ -n "$5" ]; then
+        f=$(ch_to_freq "$5")
+        cur=""
+        [ -r /sys/module/rm12_mon_inject/parameters/tx_freq ] && read -r cur < /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null || true
+        if [ -n "$f" ] && [ "$f" = "$cur" ] && [ -z "$6" ]; then
+            exit 0
+        fi
         "$REAL_IW" "$@"
         rc=$?
-        f=$(ch_to_freq "$5")
-        sync_hidden_vdev "$f"
+        [ $rc -eq 0 ] && sync_hidden_vdev "$f"
         exit $rc
     elif [ "$4" = "freq" ] && [ -n "$5" ]; then
+        cur=""
+        [ -r /sys/module/rm12_mon_inject/parameters/tx_freq ] && read -r cur < /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null || true
+        if [ "$5" = "$cur" ] && [ -z "$6" ]; then
+            exit 0
+        fi
         "$REAL_IW" "$@"
         rc=$?
-        sync_hidden_vdev "$5"
+        [ $rc -eq 0 ] && sync_hidden_vdev "$5"
         exit $rc
     elif [ "$4" = "type" ] && [ "$5" = "monitor" ]; then
         mon-on wlan0
