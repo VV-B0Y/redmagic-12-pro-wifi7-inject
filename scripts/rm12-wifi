@@ -192,6 +192,7 @@ cmd_mon() {
         ranked=$(rank_scan_channels)
         if [ -n "$ranked" ]; then
             freq=$(echo "$ranked" | head -n 1 | awk '{print $2}')
+            echo "$ranked" | awk '{print $2}' > /data/local/tmp/.rm12_ranked_freqs 2>/dev/null || true
             echo "[*] Smart channel scan (top 5):"
             echo "$ranked" | head -n 5 | while read -r sc f c pk; do
                 echo "    ${f} MHz — ${c} AP(s), peak ${pk} dBm"
@@ -341,10 +342,17 @@ cmd_reset() {
 }
 
 cmd_hop() {
-    local spec="${1:-2g}"
+    local spec="${1:-smart}"
     local dwell="${2:-0.4}"
     local chs=""
     case "$spec" in
+        smart)
+            if [ -s /data/local/tmp/.rm12_ranked_freqs ]; then
+                chs=$(tr '\n' ' ' < /data/local/tmp/.rm12_ranked_freqs)
+            else
+                chs="1 6 11 36 40 44 48 149 153 157 161 165"
+            fi
+            ;;
         2g)  chs="1 6 11 2 7 3 8 4 9 5 10" ;;
         5g)  chs="36 40 44 48 149 153 157 161 165" ;;
         all) chs="1 6 11 36 40 44 48 149 153 157 161 165 2 3 4 5 7 8 9 10" ;;
