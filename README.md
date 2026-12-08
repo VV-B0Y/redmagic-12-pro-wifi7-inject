@@ -73,11 +73,14 @@ Run `rfctl` from **Android root shell**, **Kali NetHunter Terminal**, or **Stryk
 - `[4]` Dual-Band TX/RX Self-Test (`5 GHz Ch 161` + `2.4 GHz Ch 6`)
 - `[5]` Auto Channel-Hopper (`2g / 5g / all / custom`)
 - `[6]`–`[0]` Direct radio controls (`mon`, `tune`, `health`, `managed`, full `reset`)
-- `[h]` **Device Integrity & Safety Check (RO)** — verifies locked bootloader/AVB (`green`), read-only verified mounts, SELinux/kernel hygiene, `dmesg` oops/SSR count, and battery/SoC thermals
+- `[h]` **Device Integrity & Safety Check (RO)** — verifies locked bootloader/AVB (`green`), read-only verified mounts, SELinux/kernel hygiene, `dmesg` oops/SSR count, battery/SoC thermals, and OTA blocker status
+- `[u]` **OTA Update Blocker** — reversible, reboot-persistent toggle (`pm disable-user --user 0` on `com.zte.zdm*` FOTA packages + `ota_disable_automatic_update=1`) so system OTAs don't patch out temp root
 
 ### CLI Shortcuts
 ```sh
-rfctl safety             # Read-only device integrity, AVB, RO-mount & thermal check
+rfctl safety             # Read-only device integrity, AVB, RO-mount, OTA & thermal check
+rfctl ota block          # Block RedMagicOS/ZTE FOTA updates (reversible: 'rfctl ota unblock')
+rfctl ota status         # Check OTA blocker status
 rfctl mon 6              # Enable monitor + TX on 2.4 GHz Ch 6 (2437 MHz)
 rfctl mon 161            # Enable monitor + TX on 5 GHz Ch 161 (5805 MHz)
 rfctl tune 36            # Tune monitor + Hidden STA tx_freq to Ch 36 (5180 MHz)

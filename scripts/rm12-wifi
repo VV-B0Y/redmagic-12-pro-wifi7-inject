@@ -309,6 +309,65 @@ cmd_hop() {
     done
 }
 
+run_pm() {
+    if is_chroot; then
+        command -v nsenter >/dev/null 2>&1 && nsenter -t 1 -m -r -- /system/bin/pm "$@"
+    else
+        /system/bin/pm "$@"
+    fi
+}
+
+run_settings() {
+    if is_chroot; then
+        command -v nsenter >/dev/null 2>&1 && nsenter -t 1 -m -r -- /system/bin/settings "$@"
+    else
+        /system/bin/settings "$@"
+    fi
+}
+
+OTA_PKGS="com.zte.zdm com.zte.zdmdaemon com.zte.zdmdaemon.install com.zte.zdm.omacp"
+
+cmd_ota() {
+    local sub="${1:-status}"
+    case "$sub" in
+        block|off|disable)
+            echo "[*] Blocking RedMagicOS / ZTE FOTA updates (reversible, survives reboot)..."
+            run_settings put global ota_disable_automatic_update 1 >/dev/null 2>&1 || true
+            for pkg in $OTA_PKGS; do
+                if run_pm path "$pkg" >/dev/null 2>&1; then
+                    run_pm disable-user --user 0 "$pkg" >/dev/null 2>&1 && echo "  [BLOCKED] $pkg" || echo "  [WARN] failed to disable $pkg"
+                fi
+            done
+            echo "[OK] OTA updates blocked. Run 'rfctl ota unblock' anytime to re-enable."
+            ;;
+        unblock|on|enable)
+            echo "[*] Re-enabling RedMagicOS / ZTE FOTA packages..."
+            for pkg in $OTA_PKGS; do
+                if run_pm path "$pkg" >/dev/null 2>&1; then
+                    run_pm enable "$pkg" >/dev/null 2>&1 && echo "  [ENABLED] $pkg" || echo "  [WARN] failed to enable $pkg"
+                fi
+            done
+            echo "[OK] OTA packages re-enabled."
+            ;;
+        status|*)
+            local auto_dis=$(run_settings get global ota_disable_automatic_update 2>/dev/null || echo "?")
+            local disabled_list=$(run_pm list packages -d 2>/dev/null)
+            echo "=== RedMagicOS OTA Blocker Status ==="
+            echo "  ota_disable_automatic_update : ${auto_dis}"
+            for pkg in $OTA_PKGS; do
+                if ! run_pm path "$pkg" >/dev/null 2>&1; then
+                    continue
+                fi
+                if printf '%s\n' "$disabled_list" | grep -q "^package:${pkg}$"; then
+                    echo "  [BLOCKED] $pkg"
+                else
+                    echo "  [ACTIVE ] $pkg"
+                fi
+            done
+            ;;
+    esac
+}
+
 run_getprop() {
     if is_chroot; then
         if command -v nsenter >/dev/null 2>&1; then
@@ -412,6 +471,16 @@ cmd_safety() {
         echo "  [PASS] Thermals       : battery=${btemp} | max_soc=${max_c}"
     fi
 
+    # 6. OTA Update Blocker check
+    local ota_dis=$(run_pm list packages -d 2>/dev/null | grep -c "^package:com\.zte\.zdm" || true)
+    ota_dis="${ota_dis:-0}"
+    if [ "$ota_dis" -ge 3 ]; then
+        echo "  [PASS] OTA Blocker    : BLOCKED (${ota_dis} ZTE FOTA packages disabled)"
+    else
+        echo "  [WARN] OTA Blocker    : ACTIVE — run 'rfctl ota block' to protect temp root"
+        warns=$((warns + 1))
+    fi
+
     echo "------------------------------------------------"
     if [ "$warns" -eq 0 ]; then
         echo "  OVERALL: SAFE (locked BL, RO verified partitions, RAM-only temp root)"
@@ -429,9 +498,10 @@ case "${1:-status}" in
     managed) cmd_managed ;;
     health)  cmd_health ;;
     safety)  cmd_safety ;;
+    ota)     cmd_ota "$2" ;;
     reset)   cmd_reset ;;
     *)
-        echo "Usage: rm12-wifi <status | mon [ch|freq] | tune <ch|freq> | hop | health | safety | managed | reset>"
+        echo "Usage: rm12-wifi <status | mon [ch|freq] | tune <ch|freq> | hop | health | safety | ota [status|block|unblock] | managed | reset>"
         exit 1
         ;;
 esac

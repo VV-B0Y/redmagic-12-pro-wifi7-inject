@@ -268,6 +268,7 @@ show_banner() {
     echo "  [9] Restore Normal Android Wi-Fi"
     echo "  [0] Emergency Full Driver Reset"
     echo "  [h] Device Integrity & Safety Check (RO)"
+    echo "  [u] OTA Update Blocker (status / block / unblock)"
     echo "  [s] Detailed Status   [q] Quit"
     echo "================================================"
 }
@@ -279,7 +280,7 @@ fi
 
 while true; do
     show_banner
-    printf "Select [0-9, h, s, q]: "
+    printf "Select [0-9, h, u, s, q]: "
     read -r choice || exit 0
     echo ""
     case "$choice" in
@@ -310,6 +311,15 @@ while true; do
         9) rm12-wifi managed ;;
         0) rm12-wifi reset ;;
         h|H) rm12-wifi safety ;;
+        u|U)
+            rm12-wifi ota status
+            printf "Action [block / unblock / Enter to skip]: "
+            read -r ota_act
+            case "$ota_act" in
+                block|off) rm12-wifi ota block ;;
+                unblock|on) rm12-wifi ota unblock ;;
+            esac
+            ;;
         s|S) rm12-wifi status ;;
         q|Q) exit 0 ;;
         *) echo "Invalid option." ;;
