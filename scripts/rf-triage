@@ -1,0 +1,64 @@
+#!/system/bin/sh
+# rf-triage: 100% offline AI triage of airodump-ng CSV, nmap XML/txt, or pcap via local 32k HTP0 NPU
+set -e
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec su -c "/data/adb/ksu/bin/rf-triage $*"
+fi
+
+FILE="${1:-}"
+PROMPT_EXTRA="${2:-Summarize networks, security posture (WPA3/WPA2/WEP/Open), strong signals, hidden SSIDs, notable clients, and prioritized authorized audit observations concisely.}"
+
+if [ -z "$FILE" ] || [ ! -r "$FILE" ]; then
+  echo "Usage: rf-triage <capture.csv | capture.pcap | nmap.txt> [custom prompt]" >&2
+  exit 1
+fi
+
+TMP_TXT="/data/local/tmp/rf_triage_in.txt"
+case "$FILE" in
+  *.pcap|*.cap|*.pcapng)
+    chroot /data/local/nhsystem/kali-arm64 /usr/bin/tshark -r "$FILE" -q -z io,phs 2>/dev/null | head -c 24000 > "$TMP_TXT" || \
+    strings "$FILE" | head -c 16000 > "$TMP_TXT"
+    ;;
+  *)
+    head -c 28000 "$FILE" > "$TMP_TXT"
+    ;;
+esac
+
+WAS_RUNNING=0
+if curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1; then
+  WAS_RUNNING=1
+else
+  echo "[*] Starting local 32k Hexagon HTP0 NPU (Qwen3-4B)..." >&2
+  /data/adb/ksu/bin/npu-llm-start 4b >&2
+fi
+
+/data/data/com.termux/files/usr/bin/python3 - "$TMP_TXT" "$PROMPT_EXTRA" <<'PY'
+import json, sys, urllib.request
+
+content = open(sys.argv[1], errors="replace").read()
+instruction = sys.argv[2]
+payload = json.dumps({
+    "model": "qwen3-4b-npu",
+    "messages": [
+        {"role": "system", "content": "You are an offline wireless & network diagnostics analyst running locally on a Snapdragon Hexagon NPU. Be concise, technical, and factual."},
+        {"role": "user", "content": f"{instruction}\n\n--- CAPTURE DATA ---\n{content}"}
+    ],
+    "max_tokens": 512,
+    "temperature": 0.2
+}).encode()
+
+req = urllib.request.Request(
+    "http://127.0.0.1:8080/v1/chat/completions",
+    data=payload,
+    headers={"Content-Type": "application/json"}
+)
+with urllib.request.urlopen(req, timeout=120) as resp:
+    data = json.loads(resp.read().decode())
+    print(data["choices"][0]["message"]["content"])
+PY
+
+rm -f "$TMP_TXT"
+if [ "$WAS_RUNNING" = "0" ]; then
+  /data/adb/ksu/bin/npu-llm-stop >/dev/null 2>&1 || true
+fi
