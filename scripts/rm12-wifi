@@ -149,8 +149,61 @@ heal_chroot_storage() {
     fi
 }
 
+rank_scan_channels() {
+    run_android_cmd wifi list-scan-results 2>/dev/null | awk '
+        NR > 1 && $2 ~ /^[0-9]+$/ && $3 ~ /^-[0-9]+$/ {
+            f = $2 + 0
+            r = $3 + 0
+            if (f >= 2412 && f <= 5885) {
+                w = 100 + r
+                if (w < 1) w = 1
+                score[f] += w
+                cnt[f]++
+                if (!(f in peak) || r > peak[f]) peak[f] = r
+            }
+        }
+        END {
+            for (f in score) {
+                printf "%06d %d %d %d\n", score[f], f, cnt[f], peak[f]
+            }
+        }
+    ' | sort -rn
+}
+
+cmd_scan_rank() {
+    local ranked
+    ranked=$(rank_scan_channels)
+    if [ -z "$ranked" ]; then
+        echo "[*] No cached Android Wi-Fi scan results (Wi-Fi disabled or cache empty)."
+        return 1
+    fi
+    echo "=== Smart Channel Ranking (from Android Wi-Fi scan cache) ==="
+    printf "  %-10s %-8s %-10s %s\n" "Freq(MHz)" "APs" "PeakRSSI" "Score"
+    echo "$ranked" | head -n 8 | while read -r sc f c pk; do
+        printf "  %-10s %-8s %-10s %d\n" "$f" "$c" "${pk} dBm" "$((10#$sc))"
+    done
+}
+
 cmd_mon() {
-    local freq=$(to_freq "$1")
+    local arg="${1:-auto}"
+    local freq=""
+    if [ "$arg" = "auto" ]; then
+        local ranked
+        ranked=$(rank_scan_channels)
+        if [ -n "$ranked" ]; then
+            freq=$(echo "$ranked" | head -n 1 | awk '{print $2}')
+            echo "[*] Smart channel scan (top 5):"
+            echo "$ranked" | head -n 5 | while read -r sc f c pk; do
+                echo "    ${f} MHz — ${c} AP(s), peak ${pk} dBm"
+            done
+            echo "[*] Auto-selected best starting channel: ${freq} MHz"
+        else
+            freq="2437"
+            echo "[*] Scan cache empty; defaulting to ${freq} MHz (Ch 6)"
+        fi
+    else
+        freq=$(to_freq "$arg")
+    fi
     heal_chroot_storage
     echo "[*] Enabling monitor + Hidden STA TX mode on wlan0 @ ${freq} MHz..."
     android_wifi_set disabled
@@ -491,8 +544,9 @@ cmd_safety() {
 }
 
 case "${1:-status}" in
-    status)  cmd_status ;;
-    mon)     cmd_mon "$2" ;;
+    status)    cmd_status ;;
+    scan-rank) cmd_scan_rank ;;
+    mon)       cmd_mon "$2" ;;
     tune)    cmd_tune "$2" ;;
     hop)     cmd_hop "$2" "$3" ;;
     managed) cmd_managed ;;
@@ -501,7 +555,7 @@ case "${1:-status}" in
     ota)     cmd_ota "$2" ;;
     reset)   cmd_reset ;;
     *)
-        echo "Usage: rm12-wifi <status | mon [ch|freq] | tune <ch|freq> | hop | health | safety | ota [status|block|unblock] | managed | reset>"
+        echo "Usage: rm12-wifi <status | scan-rank | mon [auto|ch|freq] | tune <ch|freq> | hop | health | safety | ota [status|block|unblock] | managed | reset>"
         exit 1
         ;;
 esac
