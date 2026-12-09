@@ -15,15 +15,24 @@ if [ -f "$SYNC" ]; then
   echo "[OK] Synced KSU payload across Android, Kali & Stryker"
 fi
 
-# 2. Heal any /dev/fuse chroot storage mounts immediately
-for pair in "/data/local/stryker/release/sdcard/Stryker:/data/media/0/Stryker" "/data/local/nhsystem/kali-arm64/sdcard:/data/media/0"; do
+# 2. Heal stale/missing chroot storage mounts.
+# SAFETY: bind the FUSE view (/storage/emulated/0), NEVER raw /data/media/0. A raw
+# /data/media bind is invisible to NetHunter's "mountpoint -q" (same st_dev), so its
+# bootkali_init runs "rm -rf .../kali-arm64/sdcard" through it and wipes internal storage.
+for pair in "/data/local/stryker/release/sdcard/Stryker:/storage/emulated/0/Stryker" "/data/local/nhsystem/kali-arm64/sdcard:/storage/emulated/0"; do
   dst="${pair%%:*}"
   src="${pair##*:}"
   [ -d "${dst%/*}" ] && [ -d "$src" ] || continue
-  if ! ls "$dst" >/dev/null 2>&1 || grep -q " $dst fuse " /proc/mounts 2>/dev/null; then
+  if ls "$dst" >/dev/null 2>&1 && [ "$(stat -c %d "$dst" 2>/dev/null)" != "$(stat -c %d "${dst%/*}" 2>/dev/null)" ]; then
+    continue
+  fi
+  umount -l "$dst" 2>/dev/null || true
+  mkdir -p "$dst"
+  mount --bind "$src" "$dst" 2>/dev/null || true
+  if [ "$(stat -c %d "$dst" 2>/dev/null)" = "$(stat -c %d "${dst%/*}" 2>/dev/null)" ]; then
     umount -l "$dst" 2>/dev/null || true
-    mkdir -p "$dst"
-    mount --bind "$src" "$dst" 2>/dev/null || true
+    echo "[!] Could not mount $dst safely; left unmounted"
+  else
     echo "[OK] Healed chroot storage mount: $dst -> $src"
   fi
 done
