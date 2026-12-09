@@ -109,6 +109,19 @@ INIT_EOF
 sync_chroot "$KALI" "$KALI/lib/modules"
 sync_chroot "$STRYKER" "$STRYKER/lib/modules"
 sync_chroot "$STRYKER" "$STRYKER/usr/lib/modules"
+
+# --- rm12 safety guard: make NetHunter bootkali_init unable to rm -rf a
+# populated sdcard mountpoint. Runs every boot via service.sh; idempotent.
+# Defends against the same-filesystem bind trap that wiped internal storage,
+# independent of the storage-heal fix, and re-applies after NetHunter updates.
+for _bk in /data/data/com.offsec.nethunter/scripts/bootkali_init \
+           /data/data/com.offsec.nethunter/assets/scripts/bootkali_init; do
+    [ -f "$_bk" ] || continue
+    grep -q 'rm12-guard' "$_bk" 2>/dev/null && continue
+    grep -q 'rm -rf "$MNT/sdcard"' "$_bk" 2>/dev/null || continue
+    cp -f "$_bk" "$_bk.rm12bak" 2>/dev/null || true
+    sed -i 's#rm -rf "$MNT/sdcard"#if [ -e "$MNT/sdcard/Android" ] || [ -e "$MNT/sdcard/DCIM" ] || [ -e "$MNT/sdcard/Download" ] || [ -e "$MNT/sdcard/Documents" ]; then bklog "[rm12-guard] refusing rm -rf on populated sdcard"; else rm -rf "$MNT/sdcard"; fi#' "$_bk" 2>/dev/null || true
+done
 """
 
 CUSTOMIZE_SH = r"""#!/system/bin/sh
