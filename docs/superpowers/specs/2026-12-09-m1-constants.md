@@ -130,8 +130,16 @@ boot = `0xffffffdd4ac06000`; **runtime addr = base + .ko .text offset** — veri
   (`WLAN_UMAC_COMP_SPECTRAL`).
 - objmgr getter @`0x60070`: `wlan_objmgr_psoc_get_comp_private_obj(psoc, id) = *(void **)(psoc +
   2144 + id*8)`.
-- **ENABLE spectral:** `*(u8 *)(psoc + 0x1E) &= ~0x80`.  *(TODO: confirm `_pdev` @`0x569d5c`
-  reaches the same `psoc + 0x1E`.)*
+- `wlan_spectral_is_feature_disabled_pdev(pdev)` @`0x569d5c` — the ACTUAL gate `ucfg` calls — is
+  DIFFERENT from `_psoc`/`_ini`: `disabled = ((u32 at pdev+0x10) & 0x1F0) == 0x1F0`, a per-mode
+  disable bitmap latched at pdev-spectral init. So `psoc+0x1E` is only the ini *source*; the
+  runtime gate is **`pdev+0x10` bits `0x1F0`**. (Clearing `psoc+0x1E` alone does NOT open it.)
+- **ENABLE spectral (VERIFIED on-device 2026-12-09):** clear `pdev+0x10` bits `0x1F0`
+  (`*(u32*)(pdev+0x10) &= ~0x1F0`) and the ini source (`*(u8*)(psoc+0x1E) &= ~0x80`). LKM
+  `kernel/rm12_wifi_sense.c` does both on the live psoc/pdev — `wlan_objmgr_get_psoc_by_id(0,4)`
+  → `wlan_objmgr_get_pdev_by_id(psoc,0,4)`, oracle `_pdev`. Observed: word[0x10] 0x1F0→0x0,
+  byte[0x1E] 0x80→0x00, disabled 1→0. Reversible on unload. Pending: confirm SPECTRAL_SCAN_START
+  no longer returns EPERM from userspace (gate-level proof done via the driver's own oracle).
 
 ### CFR disable flag
 - `wlan_cfr_is_feature_disabled(x0)` @`0x561ff8`: `return (bit0 of *(u8 *)(x0 + 0x10)) == 0`
