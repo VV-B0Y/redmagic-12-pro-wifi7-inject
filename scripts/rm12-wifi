@@ -49,6 +49,27 @@ android_wifi_set() {
     fi
 }
 
+# Kick ClientModeManager to RE-ASSOCIATE after monitor work. Restoring con_mode=0
+# and re-enabling Wi-Fi can leave wlan0 UP but DORMANT (associated to nothing, no
+# IP) — it looks "down". A disabled->enabled cycle + start-scan forces it to
+# reconnect to a saved network and pull DHCP. Waits ~10s for an IP, retries once.
+# Returns 0 once wlan0 has an IPv4 address, else 1. Not used inside a chroot
+# (no Android netstack visible there).
+android_wifi_reconnect() {
+    local round i
+    for round in 1 2; do
+        android_wifi_set disabled; sleep 2
+        android_wifi_set enabled;  sleep 1
+        run_android_cmd wifi start-scan >/dev/null 2>&1 || true
+        i=0
+        while [ "$i" -lt 40 ]; do
+            ip -4 addr show wlan0 2>/dev/null | grep -q "inet " && return 0
+            sleep 0.25; i=$((i + 1))
+        done
+    done
+    return 1
+}
+
 to_freq() {
     local v="$1"
     if [ -z "$v" ]; then
@@ -292,16 +313,14 @@ cmd_managed() {
         echo 0 > "$CON_NODE" 2>/dev/null || true
         sleep 1
     fi
-    android_wifi_set disabled
-    sleep 1
-    android_wifi_set enabled
-    local i=0
-    while [ "$i" -lt 20 ]; do
-        ip -4 addr show wlan0 2>/dev/null | grep -q "inet " && break
-        sleep 0.25
-        i=$((i + 1))
-    done
-    echo "[OK] Managed mode restored & Android Wi-Fi re-enabled."
+    if is_chroot; then
+        android_wifi_set disabled; sleep 1; android_wifi_set enabled
+        echo "[OK] Managed mode restored & Android Wi-Fi re-enabled."
+    elif android_wifi_reconnect; then
+        echo "[OK] Managed mode restored; Wi-Fi reconnected ($(ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2}' | head -1))."
+    else
+        echo "[OK] Managed mode restored & Wi-Fi re-enabled (not associated yet — no saved network in range, or give it a moment)."
+    fi
     cmd_status
 }
 
