@@ -260,7 +260,8 @@ show_banner() {
     fi
     local ip=$(ip -4 addr show wlan0 2>/dev/null | awk '/inet / {print $2; exit}')
     [ -z "$ip" ] && ip="none"
-    local wl=$(cat /data/local/tmp/.rm12_wordlist 2>/dev/null)
+    local statedir="/data/local/tmp"; [ "$IN_CHROOT" -eq 1 ] && statedir="/root"
+    local wl=$(cat "$statedir/.rm12_wordlist" 2>/dev/null)
     local wlname="(default)"
     [ -n "$wl" ] && wlname=$(basename "$wl")
     local hscount=$(ls /sdcard/RM12/captured/*.cap 2>/dev/null | wc -l | tr -d ' ')
