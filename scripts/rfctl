@@ -282,7 +282,7 @@ show_banner() {
     echo "------------------------------------------------"
     echo "  HANDSHAKE WORKFLOW"
     echo "  [c] Capture WPA handshake(s)  (scan -> pick -> capture)"
-    echo "  [a] Auto-hunt pipeline        (hands-free: scan -> deauth -> capture -> crack)"
+    echo "  [a] Hunt (wifite-style)       (scan -> pick target(s) -> capture -> crack)"
     echo "  [v] View captured handshakes  (${hscount} saved)"
     echo "  [k] Crack a captured handshake"
     echo "  [w] Select wordlist           (current: ${wlname})"
@@ -323,16 +323,12 @@ while true; do
             esac
             ;;
         a|A)
-            printf "Seconds to attack each target [120]: "
-            read -r dur
             wl=$(cat "$([ "$IN_CHROOT" -eq 1 ] && echo /root || echo /data/local/tmp)/.rm12_wordlist" 2>/dev/null)
-            echo "[*] Hands-free wifite pipeline (scan -> attack -> capture -> crack)..."
             if [ -n "$wl" ]; then
-                run_kali rm12-wifite auto --dur "${dur:-120}" --wordlist "$wl"
+                run_kali rm12-wifite hunt --wordlist "$wl"
             else
-                run_kali rm12-wifite auto --dur "${dur:-120}"
+                run_kali rm12-wifite hunt
             fi
-            ask_restore
             ;;
         v|V) rm12-wifi list-hs ;;
         k|K) rm12-wifi crack ;;
