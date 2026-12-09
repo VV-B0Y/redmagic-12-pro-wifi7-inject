@@ -118,6 +118,15 @@ Installed identically into both `/data/local/nhsystem/kali-arm64/usr/local/bin/`
 - **`mon-on` / `mon-off`**: Thin wrappers delegating to `rm12-wifi mon` / `rm12-wifi managed`.
 - **Cached stock `.ko`:** Hardlinked `/data/local/nhsystem/qca_cld3_fig_v2.stock.ko` into both chroots' `/lib/modules/qca_cld3_fig_v2.ko` so `rm12-wifi reset` (menu option `9`) works seamlessly inside chroots even though `/vendor_dlkm` is not mounted there.
 
+### 5.4 Scan → Select → Capture → Validate Workflow (`scan-aps` / `handshake` / `hs-check`)
+Added a full WPA handshake workflow to `rm12-wifi`, modeled on **StrykerOSS** (`com.zalexdev.stryker` — root path: `con_mode=4` + `airodump-ng` + `aireplay-ng`, mass = `airodump` all-channel + `mdk4 <iface> d`) and **wifite2** (target table UX + the handshake validator), running entirely on the internal `qca_cld3_fig_v2 + rm12_mon_inject` radio:
+
+- **`scan-aps`** — all-channel `airodump-ng` CSV parsed Android-side (`awk`) into a wifite-style table (`NUM / ESSID / CH / ENCR / PWR / CLIENTS`), ranked by **number of associated clients** (Station-section rows per AP BSSID), tie-broken by signal.
+- **`handshake`** — interactive selection (`1` · `1,3,5` · `2-4` · `all`). Per target: lock `airodump` to the AP channel and loop short spaced `aireplay-ng -0` deauth bursts (`--ignore-negative-one`, ~5 s bursts with gaps, rotating associated clients + broadcast), exiting as soon as a handshake lands. `handshake all` = Stryker mass mode (all-channel `airodump` + `mdk4 d`) with a **live handshake counter**.
+- **Handshake validator (wifite model)** — a capture counts as *usable* only if it holds a **crackable EAPOL pair (M1+M2 or M2+M3; M1+M3 alone is not)** or a PMKID for the target BSSID. `hcxpcapngtool`'s `22000` output (`WPA*0x*…*<bssid>`) is the authoritative gate, cross-checked by `tshark` (EAPOL message numbers), `cowpatty -c` and `aircrack-ng`. Validation runs **before** saving / advancing to the next target; usable captures are saved to `/sdcard/RM12/captured/hs_<essid>_<bssid>_<date>.cap` and auto-cracked against `/root/rockyou10k.txt` (or any `default_wordlist`). `hs-check <cap>` runs the same analysis/validation offline (wifite `--check` equivalent).
+
+**Root-cause finding — flaky monitor-mode scanning is a dead-RX state, *not* the injector.** `airodump-ng` / `aireplay-ng` / `hcxdumptool` bounce `wlan0` down/up on start, and stock `qca_cld3_fig_v2` returns `-EINVAL` on `ip link set wlan0 up` after a down-bounce in `con_mode=4`, leaving the link UP+radiotap but with **RX dead** (airodump exits 0 with **0 APs**). An `ensure_mon` that trusts an "already UP" monitor can hand `airodump` that dead interface. **Fix:** force a clean driver reinit (`RM12_FORCE_REINIT=1` → `con_mode` cycle `0 → 4` + companion reload) before every scan/capture. Head-to-head test: fresh reinit with the injector **loaded** = **132 APs** across all channels; injector **unloaded** (no cycle) = **0 APs**. So the Hidden-STA injection vdev coexists fine with scanning (it *follows* monitor `vdev 0`'s channel via `wlan_get_operation_chan_freq`, it does not pin the radio) — the only requirement is a freshly-cycled RX path. Two back-to-back `scan-aps` runs post-fix returned 109 and 113 APs with populated client counts.
+
 ---
 
 ## 6. Tools, Repositories & Technical References
@@ -132,3 +141,6 @@ Installed identically into both `/data/local/nhsystem/kali-arm64/usr/local/bin/`
 | **Kernel & Driver Headers** | AOSP GKI `6.18.21`, Qualcomm `qcacld-3.0`, `qca-wifi-host-cmn`, `fw-api` | Used for `modules_prepare`, WMI `phy_mode` enums, and `vdev_start_params` struct layout |
 | **Build Toolchain** | WSL2 Kali Linux + AOSP Clang/LLVM (`LLVM=1 LLVM_IAS=1 ld.lld`) | Compiles `rm12_mon_inject.ko` in ~5s |
 | **Chroots & Testing Tools** | Kali NetHunter (`kali-arm64`), Stryker (`com.zalexdev.stryker`), `aircrack-ng` (`airodump-ng`, `aireplay-ng`), `iw`, `nsenter` | Dual-band RF validation & operator workflows |
+| **Capture Workflow Model** | StrykerOSS (`com.zalexdev.stryker`) `wifi/Wifi.java` | Root `con_mode=4` + `airodump`/`aireplay`; mass `mdk4 <iface> d` |
+| **Handshake Validator / UI Model** | wifite2 (`model/handshake.py`, `attack/wpa.py`) | Crackable EAPOL-pair check + target-table UX |
+| **Handshake Validation Tools** | `hcxpcapngtool`, `tshark`, `cowpatty`, `wpaclean` (chroot) | `22000` crackable-pair gate + cross-checks |

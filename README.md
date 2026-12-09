@@ -85,6 +85,10 @@ python install_rm12_adb.py
 ```sh
 rm12-init                # 1-tap post-reboot bootstrap (sync + FUSE heal + OTA + watchdog + safety)
 rm12-wifi scan-rank      # Rank nearby 2.4 & 5 GHz channels by AP density + RSSI (read-only)
+rm12-wifi scan-aps       # List ALL APs in range, ranked by # of associated clients (wifite-style table)
+rm12-wifi handshake      # Interactive: scan -> pick AP(s) (1 / 1,3,5 / 2-4 / all) -> capture + validate + crack
+rm12-wifi handshake all  # Mass capture (Stryker-style all-channel airodump + mdk4) with live handshake counter
+rm12-wifi hs-check <cap> # Validate/analyse a capture (tshark + cowpatty + aircrack + hcxpcapngtool crackable-pair check)
 rm12-wifi mon            # Smart auto-select best channel and enable Monitor + Hidden STA TX
 rm12-wifi mon 5805       # Override: enable Monitor + TX on 5 GHz Ch 161 (5805 MHz)
 rm12-wifi hop smart 0.4  # Smart-hop across populated channels only
