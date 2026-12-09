@@ -5,6 +5,20 @@ CHROOT="/data/local/nhsystem/kali-arm64"
 IN_CHROOT=0
 [ -x /usr/sbin/airodump-ng ] && IN_CHROOT=1
 
+# Guarantee /dev/null is a real character device before anything redirects to
+# it. A redirect to a missing node creates a regular root-owned file there,
+# which breaks every shell and the NetHunter terminal. Uses no /dev/null
+# redirect itself (chicken-and-egg). Fast path (already a device) is silent.
+ensure_devnull() {
+    [ -c /dev/null ] && return 0
+    rm -f /dev/null
+    mknod -m 666 /dev/null c 1 3
+    chmod 666 /dev/null
+    chcon u:object_r:null_device:s0 /dev/null || true
+    [ -c /dev/null ] && echo "[*] repaired /dev/null (was missing/clobbered)" 1>&2
+}
+ensure_devnull
+
 run_kali() {
     if [ "$IN_CHROOT" -eq 1 ]; then
         "$@"

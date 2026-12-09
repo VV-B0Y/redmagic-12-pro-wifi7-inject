@@ -682,11 +682,30 @@ SCAN_CSV="$CHROOT$CHROOT_HS/scan-01.csv"
 APS_TMP="/data/local/tmp/.rm12_aps"
 SDCARD_CAP="/sdcard/RM12/captured"
 
+# Guarantee /dev/null is a real character device (c 1 3). A redirect such as
+# >/dev/null or 2>/dev/null to a MISSING node silently creates a regular
+# root-owned file there, which then breaks every shell and the NetHunter
+# terminal. CRITICAL: this check must never itself redirect to /dev/null
+# (chicken-and-egg) — [ -c ... ] is a test, and the repair runs mknod before
+# anything could redirect. Fast path (already a device) prints nothing.
+ensure_devnull() {
+    [ -c /dev/null ] && return 0
+    rm -f /dev/null
+    mknod -m 666 /dev/null c 1 3
+    chmod 666 /dev/null
+    chcon u:object_r:null_device:s0 /dev/null || true
+    [ -c /dev/null ] && echo "[*] repaired /dev/null (was missing/clobbered)" 1>&2
+}
+
 run_chroot() {
     # TMPDIR is forced onto the chroot's /root/rm12hs, which lives on /data flash
     # (persistent), so neither our scratch nor the tools' own temp files (hcx,
     # aircrack, mktemp) ever land on a RAM-backed tmpfs and bog the phone.
-    chroot "$CHROOT" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb TMPDIR=/root/rm12hs sh -c "mkdir -p /root/rm12hs 2>/dev/null; $1"
+    # The leading guard ensures the chroot's /dev/null is a real device BEFORE any
+    # 2>/dev/null in the command runs — so a redirect can never create a regular
+    # file in its place. The guard uses no /dev/null redirect itself.
+    ensure_devnull
+    chroot "$CHROOT" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb TMPDIR=/root/rm12hs sh -c "[ -c /dev/null ] || { rm -f /dev/null; mknod -m 666 /dev/null c 1 3; chmod 666 /dev/null; }; mkdir -p /root/rm12hs 2>/dev/null; $1"
 }
 
 # Enter monitor+TX with a GUARANTEED-live RX path.
@@ -1172,6 +1191,9 @@ cmd_handshake() {
     esac
     cmd_managed >/dev/null 2>&1
 }
+
+# Guard before anything can redirect: make sure /dev/null is a real device.
+ensure_devnull
 
 case "${1:-status}" in
     status)    cmd_status ;;
