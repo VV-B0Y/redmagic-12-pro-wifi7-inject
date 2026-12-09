@@ -56,5 +56,18 @@ folds into the user's apps **Hermes Pocket / squatch** later — build the seam,
   samples over cld80211 netlink; then CSI motion detection. LKM `rm12_wifi_sense` is the fallback.
 - Workflow: **freebuff** (free, user-driven TUI) writes the pure-C tasks; **Claude reviews + builds/tests
   in the chroot + verifies on-device**. freebuff can't be driven headless (TUI, segfaults on non-TTY).
-- Status: Task 1 (capture core) done+committed; Task 5 (motion) authored by freebuff, pending verify;
-  Task 0 (egress proof) pending (needs libnl in chroot + a probe). See the ledger for the live state.
+- Status: Task 1 (capture core) done+committed; Task 5 (motion) authored by freebuff, pending verify
+  (note: draft refs undefined `MAX_TONES` — won't compile as-is).
+- **Stage-0 gate (Task 0) = BLOCKED for the pure-userspace spectral path** (commit `2d0ef03`; full
+  verdict + all verified constants in [docs/superpowers/specs/2026-12-09-m1-constants.md](docs/superpowers/specs/2026-12-09-m1-constants.md)):
+  - PROVEN: nl80211 vendor transport (OUI 0x001374) dispatches (GET_STATUS returns data; bogus subcmd →
+    EOPNOTSUPP); **cld80211 family id=37** egress groups joinable from userspace; wlan0 ifidx=56.
+  - BLOCKER: `SPECTRAL_SCAN_START` → EPERM, kernel log `ucfg_spectral_control: Spectral feature is disabled`.
+    Component flag, **not** userspace-enableable (no `/sys/module` toggle; ini on read-only `/vendor`;
+    locked-BL/temp-root ⇒ no driver reload). No FFT egress possible.
+  - CFR path UNTESTED: solicited CFR modes TX (violates no-TX rule); passive `TA_RA` RX-only status unconfirmed.
+  - Fork (awaiting user): **(1)** LKM `rm12_wifi_sense` fallback (flip the flag / tap the buffer, egress over
+    the proven cld80211), **(2)** CFR-first userspace if TX to own AP is authorized, or **(3)** re-scope M1 to
+    the host-tested capture+motion core now. Do **not** build Tasks 2–7 against the userspace spectral path.
+- `genl` CLI stack-smashes on cld80211 — use libnl `genl_ctrl_resolve`, not the CLI. Build loop: author on PC →
+  `adb push /data/local/tmp` → `cp` into chroot `/root/m1build/` → `chroot … /bin/bash script` with PATH exported.
