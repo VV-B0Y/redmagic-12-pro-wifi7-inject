@@ -21,7 +21,7 @@ Production-grade, 2-way over-the-air dual-band (**2.4 GHz & 5 GHz**, with 6 GHz 
   - Swipe down from the status bar to toggle `Smart MON ↔ Managed` with live subtitle (`MON · 5805MHz · TX:6`), or open the app for 1-tap `Smart MON`, `2.4G`, `5G`, `Scan Rank`, `Watchdog ON/OFF`, `Safety Check`, `Full Reset`, and `rm12-init`.
 - **Rock-Solid Chroot & FUSE Hygiene:**
   - PATH-independent `iw` shim with a **same-channel `-110` guard** (prevents `qca_cld3_fig_v2`'s `-ETIMEDOUT` on no-op same-frequency sets).
-  - `heal_chroot_storage()` automatically replaces stale *or* fresh `/dev/fuse` mounts on Kali & Stryker `/sdcard` with direct `/data/media/0/...` bind mounts.
+  - `heal_chroot_storage()` repairs stale or missing Kali & Stryker `/sdcard` mounts by binding the FUSE view (`/storage/emulated/0/...`). It never binds raw `/data/media/0`: NetHunter's `bootkali_init` can't detect such a mount and runs `rm -rf` through it, wiping internal storage.
   - **1-Tap Post-Reboot Bootstrap (`rm12-init`)** syncs payload, heals storage mounts, verifies the reversible RedMagicOS/ZTE FOTA OTA blocker, starts `rm12-watchdog`, and runs `rfctl safety`.
 
 ## Verified Live Hardware Benchmarks

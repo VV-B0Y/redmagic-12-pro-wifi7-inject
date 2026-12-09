@@ -129,16 +129,25 @@ cmd_status() {
 }
 
 heal_chroot_storage() {
+    # SAFETY: always bind the FUSE view (/storage/emulated/0), NEVER raw /data/media/0.
+    # A raw /data/media bind sits on the same filesystem as /data/local, so NetHunter's
+    # bootkali_init ("mountpoint -q" = st_dev check) sees no mount and runs
+    # "rm -rf .../kali-arm64/sdcard" straight through it, wiping all internal storage.
+    # A mount is healthy when it lists and its device differs from its parent's.
     local host_sh='
-        for pair in "/data/local/stryker/release/sdcard/Stryker:/data/media/0/Stryker" "/data/local/nhsystem/kali-arm64/sdcard:/data/media/0"; do
+        for pair in "/data/local/stryker/release/sdcard/Stryker:/storage/emulated/0/Stryker" "/data/local/nhsystem/kali-arm64/sdcard:/storage/emulated/0"; do
             dst="${pair%%:*}"
             src="${pair##*:}"
             [ -d "${dst%/*}" ] || continue
             [ -d "$src" ] || continue
-            if ! ls "$dst" >/dev/null 2>&1 || grep -q " $dst fuse " /proc/mounts 2>/dev/null; then
+            if ls "$dst" >/dev/null 2>&1 && [ "$(stat -c %d "$dst" 2>/dev/null)" != "$(stat -c %d "${dst%/*}" 2>/dev/null)" ]; then
+                continue
+            fi
+            umount -l "$dst" 2>/dev/null || true
+            mkdir -p "$dst"
+            mount --bind "$src" "$dst" 2>/dev/null || true
+            if [ "$(stat -c %d "$dst" 2>/dev/null)" = "$(stat -c %d "${dst%/*}" 2>/dev/null)" ]; then
                 umount -l "$dst" 2>/dev/null || true
-                mkdir -p "$dst"
-                mount --bind "$src" "$dst" 2>/dev/null || true
             fi
         done
     '
