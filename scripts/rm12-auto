@@ -1,0 +1,611 @@
+#!/usr/bin/env bash
+# rm12-auto: non-interactive orchestrator for the RM12 monitor+TX harness.
+#
+# The interactive harness (rm12 / rfctl) is prompt-driven and always ends in a
+# read -r, so it cannot be scheduled, looped or driven over SSH. This wrapper
+# composes the same rm12-wifi primitives with:
+#   - no prompts anywhere
+#   - machine-readable output (--json)
+#   - guaranteed restore of managed mode via an EXIT trap
+#   - bounded runtimes (everything takes --dur / --minutes)
+#   - hardware TX counters (tx_ok/tx_err) sampled before/after, so injection
+#     is judged by the driver's own counter as well as by aireplay-ng
+#
+# Usage: rm12-auto [--json] [--keep] [--out DIR] <command> [options]
+#
+# Commands:
+#   preflight                       Read-only readiness check. Non-zero if not armed.
+#   inject-test [--band 5g|2g|both] [--dur S]
+#                                   Monitor + per-band injection test.
+#   soak        [--minutes M] [--interval S] [--ch N]
+#                                   Sample TX/RX counters over time.
+#   survey      [--dur S] [--chans LIST] [--band ...]
+#                                   Non-interactive survey -> JSON index.
+#   capture     --ch N [--bssid MAC] --dur S
+#                                   Timed channel-locked capture to .cap.
+#   hop         [--band 2g|5g|all|LIST] [--dwell S] [--seconds S]
+#                                   Bounded channel hopper (replaces infinite loop).
+#   restore                         Return wlan0 to managed mode.
+#   status                          Current mode/counters, read-only.
+#
+# Exit codes: 0 ok, 1 runtime failure, 2 usage, 3 preflight not armed.
+
+RM12W=/usr/local/bin/rm12-wifi
+CON_NODE=/sys/module/qca_cld3_fig_v2/parameters/con_mode
+TX_OK_NODE=/sys/module/rm12_mon_inject/parameters/tx_ok
+TX_ERR_NODE=/sys/module/rm12_mon_inject/parameters/tx_err
+TX_FREQ_NODE=/sys/module/rm12_mon_inject/parameters/tx_freq
+KO=/lib/modules/rm12_mon_inject.ko
+SYMS_CACHE=/dev/.rm12_syms.cache
+
+JSON=0
+KEEP=0
+OUTDIR=/root/captures/auto
+MON_FLIPPED=0
+KV=""
+
+die() { printf '[!] %s\n' "$*" >&2; exit 1; }
+usage_err() { printf '[!] %s\n  run "%s" with no args for usage\n' "$*" "${0##*/}" >&2; exit 2; }
+
+# ---------------------------------------------------------------- bookkeeping
+
+record() {
+    # record key value  -> appended to KV, emitted by emit()
+    KV="${KV}$1=$2
+"
+}
+
+emit() {
+    _f=$(mktemp /tmp/rm12auto.XXXXXX) || die "mktemp failed"
+    printf '%s' "$KV" > "$_f"
+    if [ "$JSON" = "1" ]; then
+        python3 - "$_f" <<'PY'
+import json, sys
+out = {}
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        line = line.rstrip("\n")
+        if not line or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if v in ("true", "false"):
+            out[k] = (v == "true")
+        elif v.lstrip("-").isdigit():
+            out[k] = int(v)
+        else:
+            out[k] = v
+print(json.dumps(out, indent=2, sort_keys=True))
+PY
+    else
+        while IFS='=' read -r k v; do
+            [ -n "$k" ] && printf '  %-20s %s\n' "$k" "$v"
+        done < "$_f"
+    fi
+    rm -f "$_f"
+}
+
+cleanup() {
+    rc=$?
+    trap - EXIT INT TERM
+    if [ "$MON_FLIPPED" = "1" ] && [ "$KEEP" = "0" ]; then
+        printf '[*] restoring managed mode (trap)\n' >&2
+        "$RM12W" managed >/dev/null 2>&1 || true
+    fi
+    exit $rc
+}
+trap cleanup EXIT INT TERM
+
+# ---------------------------------------------------------------- primitives
+
+tx_ok()   { cat "$TX_OK_NODE"   2>/dev/null || echo 0; }
+tx_err()  { cat "$TX_ERR_NODE"  2>/dev/null || echo 0; }
+tx_freq() { cat "$TX_FREQ_NODE" 2>/dev/null || echo 0; }
+con_mode(){ cat "$CON_NODE"     2>/dev/null || echo "?"; }
+
+in_mon() {
+    [ "$(con_mode)" = "4" ] && [ -d /sys/module/rm12_mon_inject ] &&
+        ip link show wlan0 2>/dev/null | grep -q "state UP"
+}
+
+# bring wlan0 to monitor+TX on a channel; mark that we must restore
+flip_mon() {
+    # Re-arming (rm12-wifi mon) rmmod/insmods the companion, and a freshly
+    # insmod'd vdev comes up deaf on 2.4 GHz. If we are already armed, only
+    # retune: that path receives correctly on ch6 (verified: 454 pkts/22 APs).
+    if in_mon; then
+        "$RM12W" tune "$1" >/dev/null 2>&1 || true
+        MON_FLIPPED=1
+        return 0
+    fi
+    "$RM12W" mon "$1" || return 1
+    MON_FLIPPED=1
+    return 0
+}
+
+tune() {
+    "$RM12W" tune "$1" >/dev/null 2>&1 || return 1
+    return 0
+}
+
+# parse `rm12-wifi health` one-liner into rx_packets / rx_beacons / rx_aps
+rx_snapshot() {
+    _h=$("$RM12W" health 2>/dev/null)
+    RX_PACKETS=$(printf '%s' "$_h" | sed -n 's/.*packets=\([0-9]*\).*/\1/p')
+    RX_BEACONS=$(printf '%s' "$_h" | sed -n 's/.*beacons=\([0-9]*\).*/\1/p')
+    RX_APS=$(printf '%s' "$_h" | sed -n 's/.*unique_aps=\([0-9]*\).*/\1/p')
+    [ -n "$RX_PACKETS" ] || RX_PACKETS=0
+    [ -n "$RX_BEACONS" ] || RX_BEACONS=0
+    [ -n "$RX_APS" ] || RX_APS=0
+}
+
+thermal_max_c() {
+    _m=0
+    for _t in /sys/class/thermal/thermal_zone*/temp; do
+        [ -r "$_t" ] || continue
+        _v=$(cat "$_t" 2>/dev/null)
+        case "$_v" in ''|*[!0-9]*) continue ;; esac
+        [ "$_v" -gt 150000 ] && continue   # skip bogus sensors
+        [ "$_v" -gt "$_m" ] && _m="$_v"
+    done
+    echo $((_m / 1000))
+}
+
+battery_c() {
+    _r=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)
+    case "$_r" in ''|*[!0-9]*) echo "?" ;; *) echo $((_r / 10)) ;; esac
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_status() {
+    record command "status"
+    record con_mode "$(con_mode)"
+    record mode "$( [ "$(con_mode)" = "4" ] && echo "monitor+tx" || echo "managed" )"
+    record companion "$( [ -d /sys/module/rm12_mon_inject ] && echo loaded || echo absent )"
+    record tx_freq "$(tx_freq)"
+    record tx_ok "$(tx_ok)"
+    record tx_err "$(tx_err)"
+    record wlan0_ip "$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4; exit}')"
+    emit
+}
+
+cmd_preflight() {
+    _fails=0
+    record command "preflight"
+
+    if [ -w "$CON_NODE" ]; then
+        record con_mode_writable true
+    else
+        record con_mode_writable false; _fails=$((_fails + 1))
+    fi
+
+    if [ -f "$KO" ]; then record companion_ko true; else
+        record companion_ko false; _fails=$((_fails + 1)); fi
+
+    if [ -r /proc/kallsyms ] && grep -q '\[qca_cld3_fig_v2\]' /proc/kallsyms 2>/dev/null; then
+        record kallsyms_symbols true
+    else
+        record kallsyms_symbols false; _fails=$((_fails + 1))
+    fi
+
+    if [ -r "$SYMS_CACHE" ]; then record syms_cache true; else record syms_cache false; fi
+
+    _cap=$(awk '/^CapEff:/{print $2}' /proc/self/status 2>/dev/null)
+    if [ -n "$_cap" ]; then
+        _c=$((0x$_cap))
+        # NET_ADMIN=12, NET_RAW=13
+        if [ $(( _c & 0x3000 )) -eq $(( 0x3000 )) ]; then
+            record caps_net_admin_raw true
+        else
+            record caps_net_admin_raw false; _fails=$((_fails + 1))
+        fi
+    else
+        record caps_net_admin_raw unknown
+    fi
+
+    record in_monitor_mode "$( in_mon && echo true || echo false )"
+    record con_mode_current "$(con_mode)"
+    record thermal_max_c "$(thermal_max_c)"
+    record battery_c "$(battery_c)"
+    record airodump_running "$( pgrep -x airodump-ng >/dev/null 2>&1 && echo true || echo false )"
+
+    _th=$(thermal_max_c)
+    if [ "$_th" -ge 60 ] 2>/dev/null; then
+        record thermal_ok false; _fails=$((_fails + 1))
+    else
+        record thermal_ok true
+    fi
+
+    record armed "$( [ "$_fails" -eq 0 ] && echo true || echo false )"
+    emit
+    [ "$_fails" -eq 0 ] || exit 3
+}
+
+cmd_inject_test() {
+    _band=5g
+    # aireplay-ng -9 spends ~25s enumerating APs before it streams directed
+    # probes; anything under ~30s reads as a false negative.
+    _dur=35
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || usage_err "inject-test: option $1 requires a value"
+        case "$1" in
+            --band) _band="$2"; shift 2 ;;
+            --dur)  _dur="$2";  shift 2 ;;
+            *) usage_err "inject-test: unknown option $1" ;;
+        esac
+    done
+    case "$_band" in
+        5g)   _chs="161" ;;
+        2g)   _chs="6" ;;
+        both) _chs="161 6" ;;
+        *)    _chs="$_band" ;;
+    esac
+
+    record command "inject-test"
+    record band "$_band"
+    record duration_s "$_dur"
+
+    _any_fail=0
+    for _ch in $_chs; do
+        if [ "$_band" = "both" ]; then
+            case "$_ch" in
+                6) _p="b2g_" ;;
+                *) _p="b5g_" ;;
+            esac
+        else
+            _p=""
+        fi
+
+        flip_mon "$_ch" || { record "${_p}monitor" false; _any_fail=1; continue; }
+        tune "$_ch" || true
+        # a freshly armed/tuned vdev needs a moment before it sees traffic
+        sleep 2
+
+        _ok0=$(tx_ok); _err0=$(tx_err)
+        rx_snapshot
+        record "${_p}channel" "$_ch"
+        record "${_p}rx_packets" "$RX_PACKETS"
+        record "${_p}rx_beacons" "$RX_BEACONS"
+        record "${_p}rx_aps" "$RX_APS"
+
+        _log=$(mktemp /tmp/rm12auto_ar.XXXXXX)
+        timeout "$_dur" aireplay-ng -9 wlan0 >"$_log" 2>&1 || true
+
+        if grep -qi "Injection is working" "$_log"; then
+            record "${_p}aireplay_verdict" ok
+        elif grep -qi "No Answer" "$_log" && ! grep -qi "found [1-9]" "$_log"; then
+            record "${_p}aireplay_verdict" no_aps
+        else
+            record "${_p}aireplay_verdict" inconclusive
+        fi
+
+        _ok1=$(tx_ok); _err1=$(tx_err)
+        _dok=$(( ${_ok1:-0} - ${_ok0:-0} ))
+        _derr=$(( ${_err1:-0} - ${_err0:-0} ))
+        [ "$_dok" -lt 0 ] && _dok=0
+        [ "$_derr" -lt 0 ] && _derr=0
+        record "${_p}tx_ok_delta" "$_dok"
+        record "${_p}tx_err_delta" "$_derr"
+        record "${_p}tx_ok_total" "${_ok1:-0}"
+        record "${_p}tx_err_total" "${_err1:-0}"
+        record "${_p}tx_freq" "$(tx_freq)"
+
+        # driver counter is the authoritative proof injection left the radio
+        if [ "$_dok" -gt 0 ]; then
+            record "${_p}inject_ok" true
+        else
+            record "${_p}inject_ok" false
+            _any_fail=1
+        fi
+        rm -f "$_log"
+    done
+
+    [ "$_any_fail" -eq 0 ] || record result fail
+    [ "$_any_fail" -eq 0 ] && record result pass
+    emit
+    [ "$_any_fail" -eq 0 ] || exit 1
+}
+
+cmd_soak() {
+    _min=2; _iv=5; _ch=161
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || usage_err "soak: option $1 requires a value"
+        case "$1" in
+            --minutes)  _min="$2"; shift 2 ;;
+            --interval) _iv="$2";  shift 2 ;;
+            --ch)       _ch="$2";  shift 2 ;;
+            *) usage_err "soak: unknown option $1" ;;
+        esac
+    done
+    [ "$_iv" -gt 0 ] 2>/dev/null || die "interval must be > 0"
+    _n=$(( _min * 60 / _iv ))
+    [ "$_n" -gt 0 ] || die "window too short"
+
+    flip_mon "$_ch" || die "could not enter monitor+TX on channel $_ch"
+    tune "$_ch" || true
+
+    record command "soak"
+    record channel "$_ch"
+    record minutes "$_min"
+    record interval_s "$_iv"
+    record samples "$_n"
+
+    _ok0=$(tx_ok); _err0=$(tx_err)
+    _pok=$_ok0; _perr=$_err0
+    _tot_ok=0; _tot_err=0; _tl=""; _i=1
+    while [ "$_i" -le "$_n" ]; do
+        sleep "$_iv"
+        _o=$(tx_ok); _e=$(tx_err)
+        _d1=$(( ${_o:-0} - ${_pok:-0} )); [ "$_d1" -lt 0 ] && _d1=0
+        _d2=$(( ${_e:-0} - ${_perr:-0} )); [ "$_d2" -lt 0 ] && _d2=0
+        _tot_ok=$((_tot_ok + _d1)); _tot_err=$((_tot_err + _d2))
+        _tl="${_tl}${_i}:${_d1}/${_d2},"
+        _pok=$_o; _perr=$_e
+        _i=$((_i + 1))
+    done
+
+    record tx_ok_delta "$_tot_ok"
+    record tx_err_delta "$_tot_err"
+    _den=$(( _tot_ok + _tot_err ))
+    if [ "$_den" -gt 0 ]; then
+        record tx_success_pct "$(( _tot_ok * 100 / _den ))"
+    else
+        record tx_success_pct 0
+    fi
+    record timeline "sample:ok/err,...=${_tl%,}"
+    record final_tx_freq "$(tx_freq)"
+    emit
+}
+
+cmd_survey() {
+    _dur=15
+    _chans="1,6,11,36,40,44,48,149,153,157,161,165"
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || usage_err "survey: option $1 requires a value"
+        case "$1" in
+            --dur)   _dur="$2";   shift 2 ;;
+            --chans) _chans="$2"; shift 2 ;;
+            --band)  _chans="--band $2"; shift 2 ;;
+            *) usage_err "survey: unknown option $1" ;;
+        esac
+    done
+    _init=$(printf '%s' "$_chans" | tr ',' '\n' | head -1 | sed 's/--band //')
+    case "$_init" in ''|*[!0-9]*) _init=6 ;; esac
+
+    flip_mon "$_init" || die "could not enter monitor+TX mode"
+
+    mkdir -p "$OUTDIR" || die "cannot create $OUTDIR"
+    _ts=$(date +%Y%m%d_%H%M%S)
+    _base="/tmp/rm12auto_survey_$_ts"
+    rm -f "${_base}"-*.csv "${_base}"-*.cap
+
+    if printf '%s' "$_chans" | grep -q '^--band'; then
+        timeout -k 2 "$_dur" airodump-ng $_chans --write-interval 1 \
+            --output-format csv -w "$_base" wlan0 >/dev/null 2>&1 || true
+    else
+        timeout -k 2 "$_dur" airodump-ng -c "$_chans" --write-interval 1 \
+            --output-format csv -w "$_base" wlan0 >/dev/null 2>&1 || true
+    fi
+
+    _csv=$(ls "${_base}"-*.csv 2>/dev/null | head -1)
+    _json_out="$OUTDIR/survey_$_ts.json"
+
+    record command "survey"
+    record duration_s "$_dur"
+    record channels "$_chans"
+
+    if [ -z "$_csv" ]; then
+        record total_aps 0
+        record result "no_csv"
+        emit
+        exit 1
+    fi
+
+    _sum=$(python3 - "$_csv" "$_json_out" <<'PY'
+import csv, json, sys
+from collections import Counter
+
+csv_path, json_path = sys.argv[1], sys.argv[2]
+aps, chan, cli, section = {}, Counter(), Counter(), "ap"
+
+with open(csv_path, "r", encoding="utf-8", errors="ignore") as fh:
+    for row in csv.reader(fh):
+        if not row:
+            continue
+        first = row[0].strip()
+        if first == "BSSID":
+            section = "ap"; continue
+        if first == "Station MAC":
+            section = "sta"; continue
+        if section == "ap" and len(row) >= 14:
+            try:
+                ch = int(row[3].strip())
+            except ValueError:
+                continue
+            if ch <= 0:
+                continue
+            try:
+                pwr = int(row[8].strip())
+            except ValueError:
+                pwr = -100
+            aps[first.upper()] = {
+                "bssid": first.upper(), "channel": ch, "rssi": pwr,
+                "encryption": row[5].strip(),
+                "essid": row[13].strip() or "<hidden>",
+            }
+            chan[ch] += 1
+        elif section == "sta" and len(row) >= 6:
+            assoc = row[5].strip().upper()
+            if assoc and assoc != "(NOT ASSOCIATED)":
+                cli[assoc] += 1
+
+for bssid, info in aps.items():
+    info["clients"] = cli.get(bssid, 0)
+
+active = sorted(
+    (a for a in aps.values() if a["clients"] > 0),
+    key=lambda a: (-a["clients"], -a["rssi"]),
+)
+doc = {
+    "generated": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
+    "source_csv": csv_path,
+    "total_aps": len(aps),
+    "channel_density": dict(sorted(chan.items())),
+    "active_aps": active,
+    "aps": sorted(aps.values(), key=lambda a: -a["rssi"]),
+}
+with open(json_path, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, indent=2)
+print(json.dumps({
+    "total_aps": doc["total_aps"],
+    "active_aps": len(active),
+    "json": json_path,
+}))
+PY
+)
+    _rc=$?
+    rm -f "$_csv" "${_base}"-*.cap 2>/dev/null
+
+    _aps=$(printf '%s' "$_sum" | sed -n 's/.*"total_aps": *\([0-9]*\).*/\1/p')
+    _act=$(printf '%s' "$_sum" | sed -n 's/.*"active_aps": *\([0-9]*\).*/\1/p')
+    record total_aps "${_aps:-0}"
+    record active_aps "${_act:-0}"
+    record aps_index "$_json_out"
+    record result "$( [ "$_rc" -eq 0 ] && echo ok || echo parse_failed )"
+    emit
+    [ "$_rc" -eq 0 ] || exit 1
+}
+
+cmd_capture() {
+    _ch=""; _dur=""; _bssid=""
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || usage_err "capture: option $1 requires a value"
+        case "$1" in
+            --ch)    _ch="$2";    shift 2 ;;
+            --dur)   _dur="$2";   shift 2 ;;
+            --bssid) _bssid="$2"; shift 2 ;;
+            *) usage_err "capture: unknown option $1" ;;
+        esac
+    done
+    [ -n "$_ch" ] || usage_err "capture requires --ch"
+    [ -n "$_dur" ] || usage_err "capture requires --dur"
+
+    flip_mon "$_ch" || die "could not enter monitor+TX mode"
+    mkdir -p "$OUTDIR" || die "cannot create $OUTDIR"
+    _ts=$(date +%Y%m%d_%H%M%S)
+    _out="$OUTDIR/ch${_ch}_${_ts}"
+
+    if [ -n "$_bssid" ]; then
+        timeout -k 2 "$_dur" airodump-ng -c "$_ch" --bssid "$_bssid" \
+            -w "$_out" wlan0 >/dev/null 2>&1 || true
+    else
+        timeout -k 2 "$_dur" airodump-ng -c "$_ch" -w "$_out" wlan0 >/dev/null 2>&1 || true
+    fi
+
+    _cap=$(ls "${_out}"-*.cap 2>/dev/null | head -1)
+    record command "capture"
+    record channel "$_ch"
+    record bssid "${_bssid:-all}"
+    record duration_s "$_dur"
+    record cap_file "${_cap:-none}"
+    if [ -n "$_cap" ] && [ -s "$_cap" ]; then
+        record cap_bytes "$(wc -c < "$_cap" | tr -d ' ')"
+        record result ok
+    else
+        record cap_bytes 0
+        record result empty
+        emit
+        exit 1
+    fi
+    emit
+}
+
+cmd_hop() {
+    _spec=all; _dwell=0.4; _secs=30
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || usage_err "hop: option $1 requires a value"
+        case "$1" in
+            --band)    _spec="$2";  shift 2 ;;
+            --dwell)   _dwell="$2"; shift 2 ;;
+            --seconds) _secs="$2";  shift 2 ;;
+            *) usage_err "hop: unknown option $1" ;;
+        esac
+    done
+    case "$_spec" in
+        2g)  _chs="1 6 11 2 7 3 8 4 9 5 10" ;;
+        5g)  _chs="36 40 44 48 149 153 157 161 165" ;;
+        all) _chs="1 6 11 36 40 44 48 149 153 157 161 165 2 3 4 5 7 8 9 10" ;;
+        *)   _chs=$(printf '%s' "$_spec" | tr ',' ' ') ;;
+    esac
+
+    flip_mon 6 || die "could not enter monitor+TX mode"
+    record command "hop"
+    record band "$_spec"
+    record dwell_s "$_dwell"
+    record seconds "$_secs"
+
+    _ok0=$(tx_ok); _start=$(date +%s); _visits=0; _seen=""
+    for _c in $_chs; do
+        _seen="$_seen $_c"
+    done
+    while :; do
+        for _c in $_chs; do
+            _now=$(date +%s)
+            [ $(( _now - _start )) -ge "$_secs" ] && break 2
+            tune "$_c" || true
+            _visits=$((_visits + 1))
+            sleep "$_dwell"
+        done
+    done
+
+    record channels_visited "$_visits"
+    record channel_list "$(printf '%s' "$_seen" | sed 's/^ //; s/ /,/g')"
+    record tx_ok_delta "$(( $(tx_ok) - ${_ok0:-0} ))"
+    record elapsed_s "$(( $(date +%s) - _start ))"
+    emit
+}
+
+cmd_restore() {
+    record command "restore"
+    "$RM12W" managed >/dev/null 2>&1 || true
+    MON_FLIPPED=0
+    record con_mode "$(con_mode)"
+    record mode "$( [ "$(con_mode)" = "4" ] && echo "monitor+tx" || echo "managed" )"
+    record wlan0_ip "$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4; exit}')"
+    emit
+}
+
+usage() {
+    sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# ---------------------------------------------------------------- dispatch
+
+while [ $# -gt 0 ]; do
+    case "$1" in -*) [ $# -ge 2 ] || case "$1" in -h|--help|help) usage; exit 0 ;; *) usage_err "option $1 requires a value" ;; esac ;; esac
+    case "$1" in
+        --json) JSON=1; shift ;;
+        --keep) KEEP=1; shift ;;
+        --out)  OUTDIR="$2"; shift 2 ;;
+        -h|--help|help) usage; exit 0 ;;
+        -*) usage_err "unknown global option $1" ;;
+        *) break ;;
+    esac
+done
+
+CMD="${1:-}"
+[ -n "$CMD" ] || { usage; exit 2; }
+shift
+
+case "$CMD" in
+    preflight)   cmd_preflight "$@" ;;
+    inject-test) cmd_inject_test "$@" ;;
+    soak)        cmd_soak "$@" ;;
+    survey)      cmd_survey "$@" ;;
+    capture)     cmd_capture "$@" ;;
+    hop)         cmd_hop "$@" ;;
+    restore)     cmd_restore "$@" ;;
+    status)      cmd_status "$@" ;;
+    -h|--help|help) usage ;;
+    *) usage_err "unknown command: $CMD" ;;
+esac
