@@ -107,3 +107,41 @@ it does not egress. Options for the re‑plan:
    with CSI‑based motion sensing (the project's primary goal), leaving spectral to the LKM.
 3. Re‑scope M1 to the capture/motion **core + formats** (host‑tested, device‑independent) now, and
    gate the live radio path on (1) or (2).
+
+## LKM re‑plan — spectral/CFR feature‑gate RE (verified 2026‑12‑09)
+
+User chose: build the `rm12_wifi_sense` LKM to clear the gate, **and** a passive CFR probe.
+
+Driver `.ko`: `/vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko` (22 MB, ELF aarch64 relocatable,
+**not stripped**, BuildID sha1 `2bd30ad043f55a3f491a1abfedb4aef1e9a60d37`). Live module base this
+boot = `0xffffffdd4ac06000`; **runtime addr = base + .ko .text offset** — verified: `_ini` .ko
+`0x569cbc` + base = kallsyms `0xffffffdd4b16fcbc`. (Base is per‑boot; resolve live via kallsyms.)
+
+### Spectral disable flag
+- `ucfg_spectral_control(pdev, req)` @`0x56975c`: calls
+  `wlan_spectral_is_feature_disabled_pdev(pdev)`; if set → logs *"Spectral feature is disabled"*
+  and returns `0x27` (→ EPERM). Enabled dispatch: `psoc = *(pdev + 0x50)`; `priv =
+  wlan_objmgr_psoc_get_comp_private_obj(psoc, 0x13)`; `op = *(priv + 0x30)`; `blr op`.
+- `wlan_spectral_is_feature_disabled_{ini,psoc}` @`0x569cbc`/`0x569d0c`: identical body —
+  `return bit7 of *(u8 *)(psoc + 0x1E)`. `create_handler` passes the **objmgr psoc** (arg0) to
+  `_psoc`, so the cached ini disable bit is **`psoc + 0x1E`, bit 7** (1 = disabled).
+- `create_handler` @`0x5682f8`: `wlan_spectral_init_psoc_feature_cap(psoc)` then
+  `qdf_mem_malloc(0xF0)` comp‑priv, `priv[0]=psoc`, attached at comp id `0x13`
+  (`WLAN_UMAC_COMP_SPECTRAL`).
+- objmgr getter @`0x60070`: `wlan_objmgr_psoc_get_comp_private_obj(psoc, id) = *(void **)(psoc +
+  2144 + id*8)`.
+- **ENABLE spectral:** `*(u8 *)(psoc + 0x1E) &= ~0x80`.  *(TODO: confirm `_pdev` @`0x569d5c`
+  reaches the same `psoc + 0x1E`.)*
+
+### CFR disable flag
+- `wlan_cfr_is_feature_disabled(x0)` @`0x561ff8`: `return (bit0 of *(u8 *)(x0 + 0x10)) == 0`
+  (i.e. bit0 **clear** = disabled — inverted vs spectral).
+- **ENABLE cfr:** `*(u8 *)(x0 + 0x10) |= 0x01`.  CFR create handlers: psoc `0x55ced4`, pdev
+  `0x55cfac`, peer `0x55d3a0`. *(TODO: disasm the CFR gate caller to pin whether x0 is
+  psoc / pdev / cfr‑comp‑priv.)*
+
+### LKM approach (decided)
+Resolve a live `psoc` (method per `kernel/rm12_mon_inject.c`), **read‑verify** the byte, clear/set
+the bit, restore original on unload — reversible, data‑only, no `.text` patch. Fallback if psoc
+acquisition proves fragile: patch each leaf to `mov w0,#0; ret` via `aarch64_insn_patch_text`
+(leaves are called by direct `bl` → not KCFI‑checked, so patching the callee body is CFI‑safe).
