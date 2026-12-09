@@ -1,0 +1,92 @@
+=== SUGGESTED THREAD TITLE (select the "Development" prefix in XDA) ===
+RedMagic 12 Pro (NX819J / SM8975) — Dual-Band Wi-Fi 7 Monitor + Raw 802.11 TX Companion LKM (GKI 6.18 / Locked BL)
+
+=== COPY & PASTE BELOW INTO XDA POST EDITOR ===
+
+[QUOTE][B]Disclaimer:[/B] This project is provided strictly for authorized security research, wireless diagnostics, and educational testing on hardware and networks you own. Kernel modules and temporary root utilities carry inherent risk—use at your own discretion. Nothing in this project flashes or modifies locked partitions.[/QUOTE]
+
+[SIZE=5][B]Overview[/B][/SIZE]
+Because the [B]RedMagic 12 Pro (NX819J / SM8975 / kaanapali)[/B] ships with a locked bootloader, flashing a custom [ICODE]boot.img[/ICODE] or replacing [ICODE]/vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko[/ICODE] isn't feasible on stock devices.
+
+Instead of replacing the 21 MB stock Wi-Fi 7 driver, this project loads a [B]385 KB companion LKM ([ICODE]rm12_mon_inject.ko[/ICODE])[/B] purely in RAM alongside the [B]untouched stock [ICODE]qca_cld3_fig_v2.ko[/ICODE] (v5.2.1.173O)[/B] using [B]KernelSU LKM temp root[/B].
+
+[LIST]
+[*]100% stock monitor RX & 1200 Mbps WPA3-SAE managed Wi-Fi preserved
+[*]Verified 2-way over-the-air dual-band (2.4 GHz & 5 GHz) monitor mode + raw 802.11 packet injection
+[*]Locked bootloader stays intact ([ICODE]ro.boot.flash.locked=1[/ICODE], [ICODE]verifiedbootstate=green[/ICODE], read-only verified partitions)
+[*]Works across Android root shell and Debian/Kali NetHunter chroots with automatic Android Wi-Fi restore
+[*]Includes a read-only device integrity & safety check ([ICODE]rfctl safety[/ICODE])
+[/LIST]
+
+[HR][/HR]
+
+[SIZE=5][B]Tested Environment[/B][/SIZE]
+[LIST]
+[*][B]Device:[/B] RedMagic 12 Pro (NX819J / NX819J_A, Qualcomm SM8975, 16 GB RAM)
+[*][B]OS / Build:[/B] RedMagicOS12.0.11_GB, Android 17 (SDK 37), Security Patch 2026-10-01
+[*][B]Kernel:[/B] [ICODE]6.18.21-android17-5-gedb80646c73d-ab16663371-4k[/ICODE] (ARM64, KCFI)
+[*][B]Stock WLAN Driver:[/B] [ICODE]/vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko[/ICODE] (v5.2.1.173O)
+[*][B]Temp Root Chain:[/B] Shizuku (13.6.0.r1086.2650830c) -> Shark-en (2.5.27) -> KernelSU (v3.3.1 LKM) [I](keep VFS & SuSFS OFF)[/I]
+[/LIST]
+
+[HR][/HR]
+
+[SIZE=5][B]How It Works[/B][/SIZE]
+Qualcomm's Wi-Fi 7 ([ICODE]fig_v2[/ICODE]) firmware drops [ICODE]WMI_MGMT_TX_SEND_CMDID[/ICODE] frames submitted on [ICODE]WMI_VDEV_TYPE_MONITOR[/ICODE]. [ICODE]rm12_mon_inject.ko[/ICODE] hooks [ICODE]wlan0[/ICODE]'s [ICODE]net_device_ops[/ICODE] at runtime and implements the [B]Hidden STA vdev bypass[/B]:
+[LIST=1]
+[*]Resolves 19 stock [ICODE]qca_cld3_fig_v2[/ICODE] symbols from [ICODE]/proc/kallsyms[/ICODE] (cached per boot) and invokes them inside [ICODE]__nocfi[/ICODE] wrappers to satisfy ARM64 KCFI.
+[*]Creates an invisible [ICODE]WMI_VDEV_TYPE_STA[/ICODE] ([ICODE]vdev_id=2[/ICODE]) + peer + [ICODE]VDEV_START[/ICODE] (with v5.2.1.173O [ICODE]oper_rx/tx_streams[/ICODE] alignment and exact [ICODE]WMI_HOST_MODE_11A=0[/ICODE] / [ICODE]WMI_HOST_MODE_11G=1[/ICODE] phy modes) + [ICODE]VDEV_UP[/ICODE].
+[*]Automatically tracks the live RX channel inside the kernel via [ICODE]wlan_get_operation_chan_freq(vdev 0)[/ICODE] before every TX—so even tools hopping over raw [ICODE]nl80211[/ICODE] transmit on the active channel with zero WMI churn.
+[*]Routes radiotap-stripped frames through a bounded process-context workqueue ([ICODE]tx_max_fps[/ICODE] tunable 1–500 via sysfs), validates [ICODE]vdev 0[/ICODE]'s [ICODE]self_peer[/ICODE] pointer at init for post-OTA safety, and guards [ICODE]ndo_stop[/ICODE]/[ICODE]ndo_open[/ICODE] with a mutex + drain to prevent down/up bounce panics.
+[*]Uses [ICODE]nsenter -t 1 -m -r -S 2000 -G 2000 -- /system/bin/cmd wifi[/ICODE] so chroots can cleanly disable/restore Android's [ICODE]ClientModeManager[/ICODE] and auto-reconnect Wi-Fi without lockups, plus auto-heals stale Android FUSE chroot storage mounts.
+[/LIST]
+
+[HR][/HR]
+
+[SIZE=5][B]Verified Live Results (2-Way OTA)[/B][/SIZE]
+[LIST]
+[*][B]5 GHz Ch 161 (5805 MHz):[/B] 692 packets / 27 beacons / 5 APs in 2s RX; [ICODE]aireplay-ng -9 wlan0[/ICODE] -> [B]Injection is working![/B] (Found 4 APs, [ICODE]tx_err=0[/ICODE])
+[*][B]2.4 GHz Ch 6 (2437 MHz, after raw [ICODE]/usr/sbin/iw[/ICODE] cross-band hop):[/B] [ICODE]aireplay-ng -9 wlan0[/ICODE] -> [B]Injection is working![/B] (Found 27 APs, [ICODE]tx_err=0[/ICODE])
+[*][B]Managed Wi-Fi Restore (Android & chroots):[/B] Auto-reconnects in ~3s.
+[/LIST]
+
+[HR][/HR]
+
+[SIZE=5][B]Quick Install[/B][/SIZE]
+[B]Option A — Drop-In KernelSU Module (Recommended, no reboot required):[/B]
+[LIST=1]
+[*]Download [ICODE]rm12_wifi7_rfctl-v1.0.zip[/ICODE] from the GitHub Release below.
+[*]Open [B]KernelSU Manager -> Modules -> Install[/B] and select the zip.
+[*]Run [ICODE]rfctl[/ICODE] (or [ICODE]rm12[/ICODE]) in an Android root shell or Kali NetHunter terminal—or tap the module's [B]Action[/B] button for a read-only AVB/mount/thermal safety check ([ICODE]rfctl safety[/ICODE]).
+[/LIST]
+
+[B]Option B — 1-Command ADB Installer:[/B]
+[CODE]python install_rm12_adb.py[/CODE]
+
+[HR][/HR]
+
+[SIZE=5][B]Known Limitations[/B][/SIZE]
+[LIST]
+[*]Because root is RAM-only temp root, re-run Shizuku -> Shark-en after a full reboot.
+[*][ICODE]hcxdumptool[/ICODE] requires [ICODE]mac80211[/ICODE] active-monitor support and bounces [ICODE]wlan0[/ICODE] down/up (which stock [ICODE]qca_cld3_fig_v2[/ICODE] rejects with [ICODE]-EINVAL[/ICODE] in [ICODE]con_mode=4[/ICODE]); the included shim fails fast on internal [ICODE]wlan0[/ICODE] while passing external USB adapters ([ICODE]wlan1[/ICODE], etc.) straight through.
+[/LIST]
+
+[HR][/HR]
+
+[SIZE=5][B]Downloads, Source Code (GPL-2.0) & Full Build Log[/B][/SIZE]
+[LIST]
+[*][B]GitHub Repository (Full Source, Build Scripts & Docs):[/B] [URL]https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject[/URL]
+[*][B]Release v1.0 ([ICODE]rm12_wifi7_rfctl-v1.0.zip[/ICODE] & [ICODE]rm12_mon_inject.ko[/ICODE]):[/B] [URL]https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.0[/URL]
+[*][B]Full Technical Write-Up:[/B] [URL]https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/blob/main/BUILD_AND_RESEARCH_LOG.md[/URL]
+[/LIST]
+
+[B]Support:[/B] Please post any questions, logs, or feedback directly in this XDA thread.
+
+[HR][/HR]
+
+[SIZE=5][B]Credits & References[/B][/SIZE]
+[LIST]
+[*][B]Wael Hasnaoui[/B] — Hidden STA vdev bypass research on [ICODE]qcacld-3.0[/ICODE]
+[*][B]Loukious[/B] — [ICODE]onyx-android17-6.18[/ICODE] GKI 6.18 WLAN build reference
+[*][B]RikkaApps (Shizuku)[/B], [B]kpgc10kai / Yunnijian (Shark-en / Shark)[/B], [B]tiann (KernelSU)[/B], and the [B]Kali NetHunter[/B] team
+[/LIST]
