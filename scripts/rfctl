@@ -246,6 +246,10 @@ show_banner() {
     fi
     local ip=$(ip -4 addr show wlan0 2>/dev/null | awk '/inet / {print $2; exit}')
     [ -z "$ip" ] && ip="none"
+    local wl=$(cat /data/local/tmp/.rm12_wordlist 2>/dev/null)
+    local wlname="(default)"
+    [ -n "$wl" ] && wlname=$(basename "$wl")
+    local hscount=$(ls /sdcard/RM12/captured/*.cap 2>/dev/null | wc -l | tr -d ' ')
 
     echo ""
     echo "================================================"
@@ -260,6 +264,12 @@ show_banner() {
     echo "  [3] Channel-Locked Capture (save .cap)"
     echo "  [4] Dual-Band TX/RX Self-Test (5 GHz + 2.4 GHz)"
     echo "  [5] Auto Channel-Hopper (2g / 5g / all)"
+    echo "------------------------------------------------"
+    echo "  HANDSHAKE WORKFLOW"
+    echo "  [c] Capture WPA handshake(s)  (scan -> pick -> capture)"
+    echo "  [v] View captured handshakes  (${hscount} saved)"
+    echo "  [k] Crack a captured handshake"
+    echo "  [w] Select wordlist           (current: ${wlname})"
     echo "------------------------------------------------"
     echo "  RADIO & DEVICE CONTROLS"
     echo "  [6] Enable Monitor + TX (choose channel/band)"
@@ -280,7 +290,7 @@ fi
 
 while true; do
     show_banner
-    printf "Select [0-9, h, u, s, q]: "
+    printf "Select [1-9, c, v, k, w, h, u, s, q]: "
     read -r choice || exit 0
     echo ""
     case "$choice" in
@@ -288,6 +298,17 @@ while true; do
         2) workflow_scan ;;
         3) workflow_locked_capture ;;
         4) workflow_selftest ;;
+        c|C)
+            printf "Auto-crack each handshake right after capture? [y/N]: "
+            read -r ac
+            case "$ac" in
+                y|Y) echo "[*] Auto-crack ON for this run."; RM12_AUTOCRACK=1 rm12-wifi handshake ;;
+                *)   rm12-wifi handshake ;;
+            esac
+            ;;
+        v|V) rm12-wifi list-hs ;;
+        k|K) rm12-wifi crack ;;
+        w|W) rm12-wifi wordlist ;;
         5)
             printf "Band [2g / 5g / all / 1,6,11] (default all): "
             read -r band
