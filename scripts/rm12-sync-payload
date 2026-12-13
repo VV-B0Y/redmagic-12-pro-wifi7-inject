@@ -25,7 +25,7 @@ if [ -f /vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko ] && [ ! -f "$NHSYSTEM/qca_c
 fi
 
 # 3. Install Android root binaries (host bin dir)
-for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init; do
+for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs; do
     [ -f "$PAYLOAD/$f" ] || continue
     rm -f "$HOSTBIN/$f"
     cp -f "$PAYLOAD/$f" "$HOSTBIN/$f"
@@ -85,6 +85,13 @@ if [ -d "$STRYKER/usr/local/bin" ] && [ -f "$PAYLOAD/rm12-stryker-restore-watch"
     rm -f "$STRYKER/usr/local/bin/rm12-stryker-restore-watch"
     cp -f "$PAYLOAD/rm12-stryker-restore-watch" "$STRYKER/usr/local/bin/rm12-stryker-restore-watch"
     chmod 755 "$STRYKER/usr/local/bin/rm12-stryker-restore-watch"
+fi
+
+# 6. Stryker custom-command guidance: Stryker's commands live in an encrypted prefs
+#    store we must not write, so print the two commands + drop a setup note (never
+#    edits Stryker's prefs). Only when the Stryker chroot is present.
+if [ -d "$STRYKER/usr/local/bin" ] && [ -x "$HOSTBIN/rm12-stryker-prefs" ]; then
+    RM12_STRYKER="$STRYKER" "$HOSTBIN/rm12-stryker-prefs" || true
 fi
 
 # --- rm12 safety guard: make NetHunter bootkali_init unable to rm -rf a

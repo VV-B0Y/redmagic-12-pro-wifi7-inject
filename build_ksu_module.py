@@ -85,7 +85,7 @@ for root in /data/local/nhsystem/kali-arm64 /data/local/stryker/release; do
 done
 """
 
-PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "rm12-mon-watchdog", "rm12-watchdog", "rm12-init", "rm12-stryker-restore-watch"]
+PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "rm12-mon-watchdog", "rm12-watchdog", "rm12-init", "rm12-stryker-restore-watch", "rm12-stryker-prefs"]
 
 
 def add_text(zf, arcname, text, mode=0o755):

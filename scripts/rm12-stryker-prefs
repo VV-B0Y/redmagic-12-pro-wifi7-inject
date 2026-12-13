@@ -1,0 +1,28 @@
+#!/system/bin/sh
+# One-time Stryker custom-command helper for the RM12 RF stack.
+#
+# Stryker stores its custom monitor commands in an EncryptedSharedPreferences store
+# (shared_prefs/touchMeAndGetPhoneReset.xml -- AES values + base64 keys, AndroidX
+# Security). There is NO safe script-writable target: forging encrypted entries needs
+# the app's Keystore master key and would risk corrupting that store. So this NEVER
+# edits Stryker's prefs. It prints the two commands to set once in Stryker's custom-
+# command UI, and drops a discoverable setup note in the chroot.
+PREFS="${RM12_STRYKER_PREFS:-/data/data/com.zalexdev.stryker/shared_prefs/touchMeAndGetPhoneReset.xml}"
+STROOT="${RM12_STRYKER:-/data/local/stryker/release}"
+MON_ENABLE="mon-on"
+MON_DISABLE="mon-off"
+
+msg="RM12 x Stryker — set these once in Stryker > custom commands (encrypted prefs, can't be auto-set):
+  Enable monitor : $MON_ENABLE
+  Disable monitor: $MON_DISABLE
+They map to 'rm12-wifi mon' / 'rm12-wifi managed' via the chroot shims.
+(Stryker keeps them encrypted in: $PREFS)"
+
+echo "$msg"
+
+# Drop a discoverable note in the chroot (best-effort; never touches Stryker's prefs).
+if [ -n "$STROOT" ] && [ -d "$STROOT" ]; then
+    mkdir -p "$STROOT/root" 2>/dev/null || true
+    printf '%s\n' "$msg" > "$STROOT/root/RM12-STRYKER-SETUP.txt" 2>/dev/null || true
+fi
+exit 0
