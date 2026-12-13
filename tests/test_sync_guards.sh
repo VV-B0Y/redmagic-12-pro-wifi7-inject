@@ -1,0 +1,56 @@
+#!/bin/sh
+# Host-side guard tests for scripts/rm12-sync-payload using fake-root trees.
+# No device needed: all paths are redirected via RM12_* env overrides.
+set -u
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$REPO/scripts/rm12-sync-payload"
+fail=0
+pass(){ echo "PASS: $1"; }
+bad(){ echo "FAIL: $1"; fail=1; }
+
+PAY="$(mktemp -d)"
+for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool \
+         rm12-mon-watchdog rm12-watchdog rm12-init; do
+    printf '#!/bin/sh\necho stub %s\n' "$f" > "$PAY/$f"
+done
+printf 'FAKEKO' > "$PAY/rm12_mon_inject.ko"
+
+run_sync() { # $1 = case root ; echoes exit code
+    root="$1"
+    RM12_PAYLOAD="$PAY" RM12_KALI="$root/kali" RM12_STRYKER="$root/stryker" \
+    RM12_NHSYSTEM="$root/nhsystem" RM12_HOST_BIN="$root/hostbin" \
+    sh "$SCRIPT" > "$root/out.log" 2>&1
+    echo $?
+}
+
+# --- test_nethunter_only ---
+C="$(mktemp -d)"; mkdir -p "$C/kali/usr/local/bin"
+rc=$(run_sync "$C")
+[ "$rc" = 0 ] && pass "nethunter_only: exit 0" || bad "nethunter_only: exit $rc"
+[ -f "$C/kali/usr/local/bin/rm12-wifi" ] && pass "nethunter_only: kali got rm12-wifi" || bad "nethunter_only: kali missing rm12-wifi"
+[ ! -e "$C/stryker/usr/local/bin/rm12-wifi" ] && pass "nethunter_only: no stryker artifacts" || bad "nethunter_only: stryker artifacts leaked"
+
+# --- test_stryker_only ---
+C="$(mktemp -d)"; mkdir -p "$C/stryker/usr/local/bin"
+rc=$(run_sync "$C")
+[ "$rc" = 0 ] && pass "stryker_only: exit 0" || bad "stryker_only: exit $rc"
+[ -f "$C/stryker/usr/local/bin/rm12-wifi" ] && pass "stryker_only: stryker got rm12-wifi" || bad "stryker_only: stryker missing rm12-wifi"
+[ ! -e "$C/kali/usr/local/bin/rm12-wifi" ] && pass "stryker_only: no kali artifacts" || bad "stryker_only: kali artifacts leaked"
+head -1 "$C/hostbin/rm12-wifi" 2>/dev/null | grep -q '#!/system/bin/sh' && pass "stryker_only: host shebang rewritten" || bad "stryker_only: host shebang not rewritten"
+
+# --- test_half_bootstrapped ---
+C="$(mktemp -d)"; mkdir -p "$C/stryker"   # dir exists, no usr/local/bin
+rc=$(run_sync "$C")
+[ "$rc" = 0 ] && pass "half: exit 0" || bad "half: exit $rc"
+[ ! -e "$C/stryker/usr/local/bin/rm12-wifi" ] && pass "half: skipped cleanly" || bad "half: wrote into half-bootstrapped chroot"
+
+# --- test_idempotent ---
+C="$(mktemp -d)"; mkdir -p "$C/stryker/usr/local/bin"
+run_sync "$C" >/dev/null
+rc=$(run_sync "$C")
+[ "$rc" = 0 ] && pass "idempotent: 2nd run exit 0" || bad "idempotent: 2nd run exit $rc"
+[ -e "$C/stryker/usr/local/bin/rm12" ] && pass "idempotent: rm12 alias present" || bad "idempotent: rm12 alias missing"
+
+echo "---"
+[ "$fail" = 0 ] && echo "ALL PASS" || echo "FAILURES"
+exit $fail

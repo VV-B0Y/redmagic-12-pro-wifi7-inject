@@ -36,93 +36,6 @@ exit 0
 
 UPDATER_SCRIPT = "#MAGISK\n"
 
-SYNC_PAYLOAD_SH = r"""#!/system/bin/sh
-# Shared payload sync for RedMagic 12 Pro Wi-Fi 7 Monitor+TX Suite (rfctl)
-MODDIR="${MODDIR:-$(cd "$(dirname "$0")" && pwd)}"
-PAYLOAD="$MODDIR/payload"
-KALI="/data/local/nhsystem/kali-arm64"
-STRYKER="/data/local/stryker/release"
-
-mkdir -p /data/local/nhsystem /data/adb/ksu/bin
-
-# 1. Install companion kernel module (loaded on-demand in RAM via insmod)
-if [ -f "$PAYLOAD/rm12_mon_inject.ko" ]; then
-    cp -f "$PAYLOAD/rm12_mon_inject.ko" /data/local/nhsystem/rm12_mon_inject.ko
-    chmod 644 /data/local/nhsystem/rm12_mon_inject.ko
-fi
-
-# 2. Cache stock qca_cld3_fig_v2.ko so `rfctl reset` works cleanly from chroots
-if [ -f /vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko ] && [ ! -f /data/local/nhsystem/qca_cld3_fig_v2.stock.ko ]; then
-    cp -f /vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko /data/local/nhsystem/qca_cld3_fig_v2.stock.ko
-    chmod 644 /data/local/nhsystem/qca_cld3_fig_v2.stock.ko
-fi
-
-# 3. Install Android root binaries (/data/adb/ksu/bin)
-for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init; do
-    [ -f "$PAYLOAD/$f" ] || continue
-    rm -f "/data/adb/ksu/bin/$f"
-    cp -f "$PAYLOAD/$f" "/data/adb/ksu/bin/$f"
-    sed -i '1s|#!/bin/sh|#!/system/bin/sh|' "/data/adb/ksu/bin/$f"
-    chmod 755 "/data/adb/ksu/bin/$f"
-done
-rm -f /data/adb/ksu/bin/rm12
-ln -s rfctl /data/adb/ksu/bin/rm12
-
-# 4. Sync into any detected chroot (Kali NetHunter, Stryker)
-sync_chroot() {
-    local root="$1"
-    local moddir="$2"
-    [ -d "$root/usr/local/bin" ] || return 0
-    mkdir -p "$moddir" "$root/root/captures"
-    if [ -f /data/local/nhsystem/rm12_mon_inject.ko ]; then
-        rm -f "$moddir/rm12_mon_inject.ko"
-        ln /data/local/nhsystem/rm12_mon_inject.ko "$moddir/rm12_mon_inject.ko" 2>/dev/null || \
-            cp -f /data/local/nhsystem/rm12_mon_inject.ko "$moddir/rm12_mon_inject.ko"
-    fi
-    if [ -f /data/local/nhsystem/qca_cld3_fig_v2.stock.ko ]; then
-        rm -f "$moddir/qca_cld3_fig_v2.ko" "$moddir/qca_cld3_fig_v2.stock.ko"
-        ln /data/local/nhsystem/qca_cld3_fig_v2.stock.ko "$moddir/qca_cld3_fig_v2.ko" 2>/dev/null || \
-            cp -f /data/local/nhsystem/qca_cld3_fig_v2.stock.ko "$moddir/qca_cld3_fig_v2.ko"
-        ln /data/local/nhsystem/qca_cld3_fig_v2.stock.ko "$moddir/qca_cld3_fig_v2.stock.ko" 2>/dev/null || \
-            cp -f /data/local/nhsystem/qca_cld3_fig_v2.stock.ko "$moddir/qca_cld3_fig_v2.stock.ko"
-    fi
-    for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool; do
-        [ -f "$PAYLOAD/$f" ] || continue
-        rm -f "$root/usr/local/bin/$f"
-        cp -f "$PAYLOAD/$f" "$root/usr/local/bin/$f"
-        sed -i '1s|#!/system/bin/sh|#!/bin/sh|' "$root/usr/local/bin/$f"
-        chmod 755 "$root/usr/local/bin/$f"
-    done
-    rm -f "$root/usr/local/bin/rm12" "$root/usr/local/bin/rm12-watchdog" "$root/usr/local/bin/rm12-init"
-    ln -s rfctl "$root/usr/local/bin/rm12"
-    cat > "$root/usr/local/bin/rm12-watchdog" <<'WD_EOF'
-#!/bin/sh
-exec nsenter -t 1 -m -r -- /data/adb/ksu/bin/rm12-watchdog "$@"
-WD_EOF
-    cat > "$root/usr/local/bin/rm12-init" <<'INIT_EOF'
-#!/bin/sh
-exec nsenter -t 1 -m -r -- /data/adb/ksu/bin/rm12-init "$@"
-INIT_EOF
-    chmod 755 "$root/usr/local/bin/rm12-watchdog" "$root/usr/local/bin/rm12-init"
-}
-
-sync_chroot "$KALI" "$KALI/lib/modules"
-sync_chroot "$STRYKER" "$STRYKER/lib/modules"
-sync_chroot "$STRYKER" "$STRYKER/usr/lib/modules"
-
-# --- rm12 safety guard: make NetHunter bootkali_init unable to rm -rf a
-# populated sdcard mountpoint. Runs every boot via service.sh; idempotent.
-# Defends against the same-filesystem bind trap that wiped internal storage,
-# independent of the storage-heal fix, and re-applies after NetHunter updates.
-for _bk in /data/data/com.offsec.nethunter/scripts/bootkali_init \
-           /data/data/com.offsec.nethunter/assets/scripts/bootkali_init; do
-    [ -f "$_bk" ] || continue
-    grep -q 'rm12-guard' "$_bk" 2>/dev/null && continue
-    grep -q 'rm -rf "$MNT/sdcard"' "$_bk" 2>/dev/null || continue
-    cp -f "$_bk" "$_bk.rm12bak" 2>/dev/null || true
-    sed -i 's#rm -rf "$MNT/sdcard"#if [ -e "$MNT/sdcard/Android" ] || [ -e "$MNT/sdcard/DCIM" ] || [ -e "$MNT/sdcard/Download" ] || [ -e "$MNT/sdcard/Documents" ]; then bklog "[rm12-guard] refusing rm -rf on populated sdcard"; else rm -rf "$MNT/sdcard"; fi#' "$_bk" 2>/dev/null || true
-done
-"""
 
 CUSTOMIZE_SH = r"""#!/system/bin/sh
 ui_print "================================================"
@@ -201,7 +114,7 @@ def main():
         add_text(zf, "META-INF/com/google/android/update-binary", UPDATE_BINARY, 0o755)
         add_text(zf, "META-INF/com/google/android/updater-script", UPDATER_SCRIPT, 0o644)
         add_text(zf, "customize.sh", CUSTOMIZE_SH, 0o755)
-        add_text(zf, "sync_payload.sh", SYNC_PAYLOAD_SH, 0o755)
+        add_file(zf, "sync_payload.sh", os.path.join(SCRIPTS_DIR, "rm12-sync-payload"), 0o755)
         add_text(zf, "service.sh", SERVICE_SH, 0o755)
         add_text(zf, "action.sh", ACTION_SH, 0o755)
         add_text(zf, "uninstall.sh", UNINSTALL_SH, 0o755)
