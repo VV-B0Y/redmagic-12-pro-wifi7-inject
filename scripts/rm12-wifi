@@ -48,6 +48,26 @@ run_iw() {
     fi
 }
 
+# Android keeps spawning two extra virtual interfaces on the ONE physical Wi-Fi
+# radio: p2p0 (Wi-Fi Direct) and wifi-aware0 (Wi-Fi Aware / NAN). Neither can run
+# a normal station scan, yet both enumerate ahead of wlan0 and compete for the
+# single radio — so third-party scanners (e.g. Stryker) auto-pick the wrong iface
+# or get their scan bounced mid-sweep, showing an empty AP list. Delete them so
+# wlan0 is the only vif a scanner can land on. They regenerate on any Wi-Fi
+# toggle/reboot, so we re-apply after each managed restore. Fully reversible:
+# Wi-Fi Direct / Aware return on the next toggle.
+del_phantom_vifs() {
+    local v removed="" present
+    present=$(run_iw dev 2>/dev/null)
+    for v in p2p0 wifi-aware0; do
+        case "$present" in
+            *"Interface $v"*) run_iw dev "$v" del >/dev/null 2>&1 && removed="$removed $v" ;;
+        esac
+    done
+    [ -n "$removed" ] && echo "[OK] Freed the radio — removed phantom vif(s):$removed."
+    return 0
+}
+
 android_wifi_set() {
     local state="$1"
     run_android_cmd wifi set-wifi-enabled "$state" >/dev/null 2>&1 || true
@@ -378,6 +398,9 @@ cmd_managed() {
         android_wifi_set enabled >/dev/null 2>&1 || true
         is_chroot || android_wifi_reconnect >/dev/null 2>&1 || true
     fi
+    # 5. Drop the phantom P2P/NAN vifs the framework just recreated, so wlan0 is
+    #    the only interface a managed-mode scanner (Stryker) can land on.
+    del_phantom_vifs
     cmd_status
 }
 
@@ -510,7 +533,15 @@ run_settings() {
     fi
 }
 
-OTA_PKGS="com.zte.zdm com.zte.zdmdaemon com.zte.zdmdaemon.install com.zte.zdm.omacp"
+# ZTE ZDM / OMA-DM FOTA client (the confirmed push/FOTA channel on this device) plus
+# defensive candidates for the nubia/RedMagic *System Update* app that installs the A/B
+# image — the vector that could ship a temp-root-killing or bootloader-fusing build.
+# Each is guarded by `pm path` below, so names that don't exist on this build are
+# skipped harmlessly. Verify the real updater package on-device with:
+#   pm list packages | grep -iE 'ota|update|fota|zdm|dmclient|nubia|ztemt|redmagic'
+# and prune/extend this list to match.
+OTA_PKGS="com.zte.zdm com.zte.zdmdaemon com.zte.zdmdaemon.install com.zte.zdm.omacp \
+cn.nubia.systemupdate com.ztemt.systemupdate cn.nubia.ota com.redmagic.systemupdate"
 
 cmd_ota() {
     local sub="${1:-status}"
@@ -1236,13 +1267,14 @@ case "${1:-status}" in
     wordlist|wl)  cmd_wordlist "$2" ;;
     hs-check|check) cmd_hs_check "$2" "$3" "$4" ;;
     managed) cmd_managed ;;
+    phantoms|solo) del_phantom_vifs ;;
     cleanup|panic|stop) cmd_cleanup ;;
     health)  cmd_health ;;
     safety)  cmd_safety ;;
     ota)     cmd_ota "$2" ;;
     reset)   cmd_reset ;;
     *)
-        echo "Usage: rm12-wifi <status | scan-rank | scan-aps | handshake [ssid|bssid|all] [wordlist] | list-hs | crack [#|cap] [wordlist] | wordlist [path] | hs-check <cap> [bssid] [essid] | mon [auto|ch|freq] [fps] | tx-rate <1-1000> | tune <ch|freq> | hop | health | safety | ota [status|block|unblock] | managed | cleanup | reset>"
+        echo "Usage: rm12-wifi <status | scan-rank | scan-aps | handshake [ssid|bssid|all] [wordlist] | list-hs | crack [#|cap] [wordlist] | wordlist [path] | hs-check <cap> [bssid] [essid] | mon [auto|ch|freq] [fps] | tx-rate <1-1000> | tune <ch|freq> | hop | health | safety | ota [status|block|unblock] | managed | phantoms | cleanup | reset>"
         exit 1
         ;;
 esac
