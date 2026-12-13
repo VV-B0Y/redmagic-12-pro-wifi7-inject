@@ -34,6 +34,12 @@ RUN_SH = (
     "echo '[OK] rfctl Wi-Fi 7 harness synced across Android + any chroot. Run rfctl (safety|status).'"
 ).format(stage=STAGE)
 
+# RUN_SH is multi-statement. `adb shell` re-joins argv and the DEVICE shell parses ; and
+# || BEFORE su runs, so passing it as `su -c <RUN_SH>` would run everything after the
+# first `;` UNPRIVILEGED. Pipe it to `sh -s` via stdin instead so the whole script runs
+# as root. su re-joins its own post-`-c` args, so "sh -s" survives as one command.
+RUN_ARGV = ["su", "-c", "sh -s"]
+
 
 def main():
     ap = argparse.ArgumentParser(
@@ -53,7 +59,7 @@ def main():
     for fn in PAYLOAD_SCRIPTS:
         subprocess.run(adb + ["push", os.path.join(SCRIPTS_DIR, fn), f"{STAGE}/{fn}"], check=True)
 
-    p = subprocess.run(adb + ["shell", "su", "-c", RUN_SH])
+    p = subprocess.run(adb + ["shell"] + RUN_ARGV, input=RUN_SH, text=True)
     sys.exit(p.returncode)
 
 

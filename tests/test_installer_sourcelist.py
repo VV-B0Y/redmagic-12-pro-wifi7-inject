@@ -26,6 +26,15 @@ check("rm12-sync-payload" in src, "installer references rm12-sync-payload")
 check(getattr(install_rm12_adb, "PAYLOAD_SCRIPTS", None) is build_ksu_module.PAYLOAD_SCRIPTS,
       "installer imports PAYLOAD_SCRIPTS from build_ksu_module (single source)")
 
+# adb shell re-joins argv and the DEVICE shell parses ; and || BEFORE su runs, so a
+# multi-statement script passed as `su -c <script>` runs mostly unprivileged (installs
+# nothing, still exits 0). The script must be piped to `sh -s` via stdin instead.
+run_argv = getattr(install_rm12_adb, "RUN_ARGV", None)
+check(run_argv == ["su", "-c", "sh -s"],
+      "root script runs via `su -c sh -s` reading from stdin, not a multi-statement -c arg")
+check(all(";" not in a and "||" not in a for a in (run_argv or [";"])),
+      "no multi-statement script passed as an adb-shell/su argument (adb re-splits it on-device)")
+
 print("---")
 print("ALL PASS" if fail == 0 else "FAILURES")
 sys.exit(fail)

@@ -67,7 +67,6 @@ ACTION_SH = r"""#!/system/bin/sh
 # KernelSU Manager Action (▶) button: run read-only device safety + radio status check
 MODDIR="${0%/*}"
 MODDIR="$MODDIR" sh "$MODDIR/sync_payload.sh" >/dev/null 2>&1 || true
-[ -x /data/adb/ksu/bin/rm12-mon-watchdog ] && setsid /data/adb/ksu/bin/rm12-mon-watchdog </dev/null >/dev/null 2>&1 &
 /data/adb/ksu/bin/rfctl safety
 echo ""
 /data/adb/ksu/bin/rfctl status
@@ -121,7 +120,9 @@ def main():
         name = sys.argv[2]
         if name not in EMITTABLE:
             raise SystemExit(f"--emit: unknown target {name!r} (choices: {', '.join(sorted(EMITTABLE))})")
-        sys.stdout.write(EMITTABLE[name])
+        # Write UTF-8 bytes directly: emitted scripts may hold non-ASCII (e.g. the
+        # Action-button glyph) that a cp1252 stdout on Windows cannot encode.
+        sys.stdout.buffer.write(EMITTABLE[name].encode("utf-8"))
         return
 
     os.makedirs(RELEASES_DIR, exist_ok=True)

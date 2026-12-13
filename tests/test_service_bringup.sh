@@ -18,6 +18,14 @@ esac
 echo "$SVC" | grep -q 'rm12-init' && pass "service.sh calls rm12-init" || bad "service.sh does not call rm12-init"
 if echo "$SVC" | grep -q 'rm12-mon-watchdog'; then bad "service.sh still launches rm12-mon-watchdog"; else pass "service.sh no longer launches rm12-mon-watchdog"; fi
 
+# The KSU Manager Action (play) button must ALSO not resurrect the retired global watchdog.
+ACT="$(cd "$REPO" && python build_ksu_module.py --emit action.sh 2>/dev/null)"
+case "$ACT" in
+  "#!/system/bin/sh"*) pass "--emit action.sh emits a script" ;;
+  *) bad "--emit action.sh did not emit a script"; ACT="" ;;
+esac
+if echo "$ACT" | grep -q 'rm12-mon-watchdog'; then bad "action.sh still launches rm12-mon-watchdog"; else pass "action.sh no longer launches rm12-mon-watchdog"; fi
+
 echo "---"
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "FAILURES"
 exit $fail
