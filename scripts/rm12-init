@@ -1,6 +1,7 @@
 #!/system/bin/sh
 # 1-tap post-reboot bootstrap for RedMagic 12 Pro (SM8975) after KernelSU temp root
-set -e
+# Best-effort: no `set -e` — a single missing optional file or absent chroot must not
+# abort the bring-up; each step guards itself (|| true) and the rest still run.
 
 if [ "$(id -u)" -ne 0 ]; then
   exec su -c "/data/adb/ksu/bin/rm12-init"
