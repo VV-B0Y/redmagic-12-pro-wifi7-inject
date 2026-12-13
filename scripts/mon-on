@@ -2,4 +2,17 @@
 if [ "$1" = "wlan0" ]; then
     shift
 fi
+# Stryker-scoped restore watchdog: arm it ONLY where it is installed (the Stryker chroot).
+# The NetHunter/Kali chroot ships no such binary, so its mon-on never arms a watcher and its
+# jobs are never touched. setsid detaches it so it survives this shell / an app crash.
+if [ -x /usr/local/bin/rm12-stryker-restore-watch ]; then
+    # Invoke via `sh <path>` so the chroot interpreter is explicit (the script's own shebang
+    # is not relied upon). setsid detaches it into its own session so it survives this shell
+    # and Stryker tearing down the capture session; fall back to nohup if setsid is absent.
+    if command -v setsid >/dev/null 2>&1; then
+        setsid sh /usr/local/bin/rm12-stryker-restore-watch arm >/dev/null 2>&1 </dev/null &
+    else
+        nohup sh /usr/local/bin/rm12-stryker-restore-watch arm >/dev/null 2>&1 </dev/null &
+    fi
+fi
 exec /usr/local/bin/rm12-wifi mon "${1:-6}"

@@ -43,10 +43,12 @@ if [ -x /data/adb/ksu/bin/rm12-wifi ]; then
   echo "[OK] Verified RedMagicOS/ZTE FOTA OTA blocker"
 fi
 
-# 4. Ensure 30-min AF_PACKET auto-managed watchdog is running
+# 4. Monitor->managed restore is now handled per-capture by the Stryker-scoped watchdog
+#    (scripts/rm12-stryker-restore-watch, armed by the Stryker chroot's mon-on). The old
+#    global 30-min foreground-activity watchdog is retired: it treated Stryker being in the
+#    foreground as "busy" and so never reverted while the user stayed in the app.
 if [ -x /data/adb/ksu/bin/rm12-watchdog ]; then
-  /data/adb/ksu/bin/rm12-watchdog on >/dev/null 2>&1 || true
-  /data/adb/ksu/bin/rm12-watchdog status
+  /data/adb/ksu/bin/rm12-watchdog off >/dev/null 2>&1 || true
 fi
 
 # 5. Run read-only device integrity & safety check

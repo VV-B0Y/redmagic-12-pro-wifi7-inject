@@ -1,0 +1,117 @@
+#!/bin/sh
+# rm12-stryker-restore-watch — Stryker-scoped, one-shot monitor->managed restore watchdog.
+# NOTE: shebang is /bin/sh because this is armed from INSIDE the Debian Stryker chroot
+# (which has /bin/sh, not /system/bin/sh). mon-on also invokes it as `sh <path>` so the
+# shebang is not relied upon regardless.
+#
+# Armed by the Stryker chroot's mon-on (which only arms it where this binary is installed,
+# i.e. the Stryker chroot — NEVER the NetHunter/Kali chroot). It reverts the internal
+# qca_cld3_fig_v2 radio to managed via `rm12-wifi managed` once monitor activity has ceased
+# for GRACE_SEC — covering a Stryker capture that ended by success, failure, abort, or even
+# an app crash (this watcher is independent of the Stryker process).
+#
+# HARD SAFETY: it NEVER reverts while something still needs monitor mode — a live AF_PACKET
+# capture socket on wlan0, or an advancing injector TX counter, both count as "busy" and
+# hold indefinitely. It NEVER kills a process; the only action it takes is `rm12-wifi managed`.
+# One-shot: it exits after a single revert, or as soon as con_mode leaves monitor by any
+# other means. A fresh capture re-arms a new instance via mon-on.
+
+CON_MODE=/sys/module/qca_cld3_fig_v2/parameters/con_mode
+TXOK=/sys/module/rm12_mon_inject/parameters/tx_ok
+IFIDX_NODE=/sys/class/net/wlan0/ifindex
+PKT=/proc/net/packet
+# Runtime dir must exist in whatever context we're launched from. Armed from inside the
+# Stryker Debian chroot (where /data is NOT bind-mounted but /tmp exists); also works if
+# ever run on the Android host (no /tmp, but /data/local/tmp exists).
+if [ -d /tmp ]; then RUNDIR=/tmp; else RUNDIR=/data/local/tmp; fi
+PIDFILE=$RUNDIR/rm12-stryker-restore-watch.pid
+LOG=$RUNDIR/rm12-stryker-restore-watch.log
+CONF=/usr/local/etc/rm12-restore-watch.conf
+
+# rm12-wifi: prefer the chroot-local copy, fall back to the host path.
+if [ -x /usr/local/bin/rm12-wifi ]; then
+  RM12WIFI=/usr/local/bin/rm12-wifi
+else
+  RM12WIFI=/data/adb/ksu/bin/rm12-wifi
+fi
+
+# Tunables (overridable via CONF).
+GRACE_SEC=60      # idle seconds with no monitor activity before reverting
+POLL_SEC=10       # poll cadence
+ARM_WAIT=30       # seconds to wait for con_mode to reach 4 after arming
+[ -f "$CONF" ] && . "$CONF" 2>/dev/null
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
+
+read_con_mode() { cat "$CON_MODE" 2>/dev/null; }
+read_txok() { cat "$TXOK" 2>/dev/null || echo 0; }
+
+# true (exit 0) if any AF_PACKET socket is bound to wlan0's ifindex (field 5 = Iface).
+socket_busy() {
+  idx=$(cat "$IFIDX_NODE" 2>/dev/null)
+  [ -n "$idx" ] || return 1
+  awk -v i="$idx" 'NR>1 && $5==i {found=1} END{exit found?0:1}' "$PKT" 2>/dev/null
+}
+
+case "$1" in
+  arm) ;;
+  stop) [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; rm -f "$PIDFILE"; exit 0 ;;
+  *) echo "usage: $0 arm|stop"; exit 2 ;;
+esac
+
+# Single instance: kill any prior watcher, claim the pidfile (re-arming resets the timer).
+if [ -f "$PIDFILE" ]; then
+  old=$(cat "$PIDFILE" 2>/dev/null)
+  [ -n "$old" ] && [ "$old" != "$$" ] && kill "$old" 2>/dev/null
+fi
+echo $$ > "$PIDFILE"
+log "[arm] pid=$$ grace=${GRACE_SEC}s poll=${POLL_SEC}s rm12wifi=$RM12WIFI"
+
+# Wait for monitor to actually engage (mon-on arms us, then runs `rm12-wifi mon`).
+w=0
+while [ "$(read_con_mode)" != "4" ]; do
+  w=$((w + 1))
+  if [ "$w" -ge "$ARM_WAIT" ]; then
+    log "[exit] con_mode never reached 4 within ${ARM_WAIT}s"
+    rm -f "$PIDFILE"; exit 0
+  fi
+  sleep 1
+done
+log "[armed] con_mode=4; watching for idle"
+
+idle=0
+last_tx=$(read_txok)
+while :; do
+  sleep "$POLL_SEC"
+  cm=$(read_con_mode)
+  if [ "$cm" != "4" ]; then
+    log "[exit] con_mode=$cm (left monitor by other means); nothing to do"
+    rm -f "$PIDFILE"; exit 0
+  fi
+  busy=0
+  socket_busy && busy=1
+  tx=$(read_txok)
+  [ "$tx" != "$last_tx" ] && busy=1
+  last_tx=$tx
+  if [ "$busy" = "1" ]; then
+    idle=0
+    continue
+  fi
+  idle=$((idle + POLL_SEC))
+  [ "$idle" -lt "$GRACE_SEC" ] && continue
+
+  log "[revert] idle ${idle}s >= ${GRACE_SEC}s, con_mode=4 -> $RM12WIFI managed"
+  "$RM12WIFI" managed >> "$LOG" 2>&1
+  # Confirm the radio is actually back before declaring done.
+  ok=0; j=0; cm=""; l=""
+  while [ "$j" -lt 8 ]; do
+    cm=$(read_con_mode)
+    l=$(ip -br link show wlan0 2>/dev/null)
+    if [ "$cm" = "0" ]; then
+      case "$l" in *UP*) ok=1; break ;; esac
+    fi
+    j=$((j + 1)); sleep 1
+  done
+  log "[done] con_mode=$cm link='$l' restored_ok=$ok"
+  rm -f "$PIDFILE"; exit 0
+done
