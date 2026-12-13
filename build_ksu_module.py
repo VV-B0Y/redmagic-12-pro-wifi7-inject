@@ -53,12 +53,14 @@ ui_print "- Done! Tap Action button or run 'rfctl' in terminal."
 """
 
 SERVICE_SH = r"""#!/system/bin/sh
-# Runs on boot/KSU service stage: ensures shims & .ko stay synced across chroots.
-# Does NOT force monitor mode on boot so stock Android Wi-Fi stays normal.
+# Runs when KSU mounts modules (on temp-root grant): re-sync shims/.ko across chroots,
+# then run the modern bring-up (rm12-init: safe mount heal, OTA re-block, rm12-watchdog
+# off). Does NOT force monitor mode on boot. Monitor->managed restore is handled
+# per-capture by the Stryker-scoped rm12-stryker-restore-watch, not a global watchdog.
 MODDIR="${0%/*}"
 sleep 5
 MODDIR="$MODDIR" sh "$MODDIR/sync_payload.sh" >/dev/null 2>&1 || true
-[ -x /data/adb/ksu/bin/rm12-mon-watchdog ] && setsid /data/adb/ksu/bin/rm12-mon-watchdog </dev/null >/dev/null 2>&1 &
+[ -x /data/adb/ksu/bin/rm12-init ] && /data/adb/ksu/bin/rm12-init </dev/null >/dev/null 2>&1 || true
 """
 
 ACTION_SH = r"""#!/system/bin/sh
@@ -104,7 +106,24 @@ def add_file(zf, arcname, path, mode=0o755):
     zf.writestr(zi, data)
 
 
+EMITTABLE = {
+    "module.prop": MODULE_PROP,
+    "customize.sh": CUSTOMIZE_SH,
+    "service.sh": SERVICE_SH,
+    "action.sh": ACTION_SH,
+    "uninstall.sh": UNINSTALL_SH,
+}
+
+
 def main():
+    import sys
+    if len(sys.argv) >= 3 and sys.argv[1] == "--emit":
+        name = sys.argv[2]
+        if name not in EMITTABLE:
+            raise SystemExit(f"--emit: unknown target {name!r} (choices: {', '.join(sorted(EMITTABLE))})")
+        sys.stdout.write(EMITTABLE[name])
+        return
+
     os.makedirs(RELEASES_DIR, exist_ok=True)
     if not os.path.isfile(PREBUILT_KO):
         raise SystemExit(f"Missing {PREBUILT_KO}")
