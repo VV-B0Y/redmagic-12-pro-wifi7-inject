@@ -78,6 +78,15 @@ sync_chroot "$KALI" "$KALI/lib/modules"
 sync_chroot "$STRYKER" "$STRYKER/lib/modules"
 sync_chroot "$STRYKER" "$STRYKER/usr/lib/modules"
 
+# 5. Stryker-only: the restore watchdog (armed by Stryker's mon-on). Installed into the
+#    Stryker chroot ONLY -- never Kali, never the host bin dir. Its shebang stays /bin/sh
+#    (it runs inside the Debian chroot), so no rewrite.
+if [ -d "$STRYKER/usr/local/bin" ] && [ -f "$PAYLOAD/rm12-stryker-restore-watch" ]; then
+    rm -f "$STRYKER/usr/local/bin/rm12-stryker-restore-watch"
+    cp -f "$PAYLOAD/rm12-stryker-restore-watch" "$STRYKER/usr/local/bin/rm12-stryker-restore-watch"
+    chmod 755 "$STRYKER/usr/local/bin/rm12-stryker-restore-watch"
+fi
+
 # --- rm12 safety guard: make NetHunter bootkali_init unable to rm -rf a
 # populated sdcard mountpoint. Idempotent; re-applies after NetHunter updates.
 # Defends against the same-filesystem bind trap that wiped internal storage.

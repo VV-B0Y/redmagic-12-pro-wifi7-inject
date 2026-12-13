@@ -10,7 +10,7 @@ bad(){ echo "FAIL: $1"; fail=1; }
 
 PAY="$(mktemp -d)"
 for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool \
-         rm12-mon-watchdog rm12-watchdog rm12-init; do
+         rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-restore-watch; do
     printf '#!/bin/sh\necho stub %s\n' "$f" > "$PAY/$f"
 done
 printf 'FAKEKO' > "$PAY/rm12_mon_inject.ko"
@@ -37,6 +37,15 @@ rc=$(run_sync "$C")
 [ -f "$C/stryker/usr/local/bin/rm12-wifi" ] && pass "stryker_only: stryker got rm12-wifi" || bad "stryker_only: stryker missing rm12-wifi"
 [ ! -e "$C/kali/usr/local/bin/rm12-wifi" ] && pass "stryker_only: no kali artifacts" || bad "stryker_only: kali artifacts leaked"
 head -1 "$C/hostbin/rm12-wifi" 2>/dev/null | grep -q '#!/system/bin/sh' && pass "stryker_only: host shebang rewritten" || bad "stryker_only: host shebang not rewritten"
+
+# --- test_watchdog_stryker_only ---
+C="$(mktemp -d)"; mkdir -p "$C/stryker/usr/local/bin" "$C/kali/usr/local/bin"
+rc=$(run_sync "$C")
+[ "$rc" = 0 ] && pass "watchdog: exit 0" || bad "watchdog: exit $rc"
+if [ -f "$C/stryker/usr/local/bin/rm12-stryker-restore-watch" ]; then pass "watchdog: in stryker chroot"; else bad "watchdog: missing from stryker chroot"; fi
+head -1 "$C/stryker/usr/local/bin/rm12-stryker-restore-watch" 2>/dev/null | grep -q '#!/bin/sh' && pass "watchdog: chroot shebang /bin/sh" || bad "watchdog: wrong shebang in chroot"
+[ ! -e "$C/kali/usr/local/bin/rm12-stryker-restore-watch" ] && pass "watchdog: absent from kali chroot" || bad "watchdog: leaked into kali chroot"
+[ ! -e "$C/hostbin/rm12-stryker-restore-watch" ] && pass "watchdog: absent from host bin" || bad "watchdog: leaked into host bin"
 
 # --- test_half_bootstrapped ---
 C="$(mktemp -d)"; mkdir -p "$C/stryker"   # dir exists, no usr/local/bin
