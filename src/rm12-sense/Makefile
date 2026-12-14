@@ -11,10 +11,17 @@ capture.o: capture.c sense.h capture.h
 	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<
 
 # Host unit tests: pure C, no libnl.
-test:
-	$(CC) $(CFLAGS) $(INCLUDES) -o test.run tests/test_capture.c capture.c
-	./test.run
-	@rm -f test.run
+test: test_capture test_motion
+
+test_capture:
+	$(CC) $(CFLAGS) $(INCLUDES) -o test_capture.run tests/test_capture.c capture.c -lm
+	./test_capture.run
+	@rm -f test_capture.run
+
+test_motion:
+	$(CC) $(CFLAGS) $(INCLUDES) -o test_motion.run tests/test_motion.c motion.c capture.c -lm
+	./test_motion.run
+	@rm -f test_motion.run
 
 clean:
 	rm -f *.o tests/*.o $(TARGET) rm12-sense test.run

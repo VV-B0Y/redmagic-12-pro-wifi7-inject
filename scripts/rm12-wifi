@@ -540,8 +540,10 @@ run_settings() {
 # skipped harmlessly. Verify the real updater package on-device with:
 #   pm list packages | grep -iE 'ota|update|fota|zdm|dmclient|nubia|ztemt|redmagic'
 # and prune/extend this list to match.
-OTA_PKGS="com.zte.zdm com.zte.zdmdaemon com.zte.zdmdaemon.install com.zte.zdm.omacp \
-cn.nubia.systemupdate com.ztemt.systemupdate cn.nubia.ota com.redmagic.systemupdate"
+# Verified on-device (NX819J, pm list packages): the real FOTA mechanism is the
+# ZTE ZDM family. The cn.nubia.* / com.ztemt.* / com.redmagic.* names were guesses
+# and match no installed package, so they are omitted.
+OTA_PKGS="com.zte.zdm com.zte.zdmdaemon com.zte.zdmdaemon.install com.zte.zdm.omacp"
 
 cmd_ota() {
     local sub="${1:-status}"
