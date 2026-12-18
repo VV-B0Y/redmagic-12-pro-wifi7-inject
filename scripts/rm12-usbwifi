@@ -1,0 +1,372 @@
+#!/system/bin/sh
+# rm12-usbwifi — one-shot bring-up for external USB Wi-Fi adapters on the RedMagic 12 Pro.
+#
+# Loads the companion out-of-tree driver stack for a plugged MT7612U (mt76x2u),
+# AR9271 (ath9k_htc) or RTL8812AU (88XXau) adapter against the stock GKI 6.18 kernel,
+# after applying the USB power-management fixes the single USB-C OTG port needs to
+# keep the dongle alive.
+#   - mt76/ath9k are mac80211 softmac drivers => native monitor + injection once up.
+#   - 88XXau is a vendor FullMAC driver (aircrack-ng fork) with embedded firmware;
+#     monitor + injection via `iw dev wlanN set type monitor` once up.
+# The new interface is the next free wlanN (wlan0 = internal qca radio), typically
+# wlan1 on its own or wlan2 alongside another external adapter.
+#
+# Modules + firmware are staged persistently by rm12-sync-payload:
+#   .ko  -> /data/local/nhsystem/ext80211/{mt76,ath9k,rtl}/*.ko
+#   fw   -> /data/local/nh_firmware/{mt7662*.bin,htc_9271.fw}   (88XXau embeds its own)
+#
+# Design: best-effort (no `set -e`); every step guards itself so a half-present tree
+# or an already-loaded stack never aborts the rest. Idempotent — safe to re-run.
+#
+# Usage:
+#   rm12-usbwifi up          detect the plugged adapter and bring it up (default)
+#   rm12-usbwifi up mt76     force the MT7612U stack
+#   rm12-usbwifi up ath9k    force the AR9271 stack
+#   rm12-usbwifi up rtl      force the RTL8812AU stack
+#   rm12-usbwifi down        unload all external stacks + release the OTG wakelock
+#   rm12-usbwifi heal        recover after a dirty unplug (clear stale modules; if an
+#                            adapter is present but has no netdev, device-level rebind)
+#   rm12-usbwifi status      show USB IDs, loaded modules, and any wlanN interfaces
+#
+# Robustness: up/down/heal serialise on an atomic mkdir lock ($LOCKDIR) so a watcher and
+# a manual call can't race the USB tree. `up` first clears dirty-unplug residue, and if
+# the adapter enumerates without a netdev it does ONE device-level rebind to re-probe.
+# Recovery is ALWAYS device-level (/sys/bus/usb/drivers/usb {un,}bind of one adapter
+# node) — NEVER a dwc3/xhci controller reset, which wedges this SoC's OTG port until a
+# reboot. Actions + failures are logged to $LOG with a dmesg capture.
+
+export PATH=/system/bin:/system/xbin:/vendor/bin
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec su -c "/data/adb/ksu/bin/rm12-usbwifi $*"
+fi
+
+EXT=/data/local/nhsystem/ext80211
+FW=/data/local/nh_firmware
+CHROOT=/data/local/nhsystem/kali-arm64   # borrow its usb_modeswitch (not in Android PATH)
+WAKELOCK=rm12_otg
+LOG=/data/local/tmp/rm12_usbwifi.log
+LOCKDIR=/data/local/tmp/rm12_usbwifi.lck   # atomic mkdir lock: serialises up/down/heal
+
+# MT7612U runtime 0e8d:7612 (also :7632); CD-ROM/modeswitch bootstrap 0e8d:2870.
+# AR9271 runtime 0cf3:9271 (+ rebadges 07b8:9271 040d:3801 0846:9030 1668:1200);
+# pre-firmware bootloader 0cf3:20ff.
+MT76_RUNTIME="0e8d:7612 0e8d:7632"
+MT76_BOOT="0e8d:2870"
+ATH_RUNTIME="0cf3:9271 07b8:9271 040d:3801 0846:9030 1668:1200"
+ATH_BOOT="0cf3:20ff"
+# RTL8812AU (88XXau): FullMAC, firmware embedded in the .ko => no boot/modeswitch mode.
+# Common 8812au rebadges: Realtek ref, Asus USB-AC56, D-Link DWA-171, TP-Link T4U, etc.
+RTL_RUNTIME="0bda:8812 0bda:881a 0bda:881c 0b05:17d2 2357:0101 2001:3314 07b8:8812 2357:0103"
+
+mt76_order="mt76 mt76-usb mt76x02-lib mt76x02-usb mt76x2-common mt76x2u"
+ath_order="ath ath9k_hw ath9k_common ath9k_htc"
+rtl_order="88XXau"
+# Unload order = reverse dependency order across every stack (leaves first).
+unload_order="88XXau mt76x2u mt76x2-common mt76x02-usb mt76x02-lib mt76-usb mt76 ath9k_htc ath9k_common ath9k_hw ath"
+# Every adapter USB id we know, for presence checks + node lookup.
+all_ids="$MT76_RUNTIME $MT76_BOOT $ATH_RUNTIME $ATH_BOOT $RTL_RUNTIME"
+
+# --- helpers --------------------------------------------------------------
+usb_ids() {
+  # Emit "vvvv:pppp" for every USB device currently enumerated.
+  for d in /sys/bus/usb/devices/*; do
+    [ -f "$d/idVendor" ] && [ -f "$d/idProduct" ] || continue
+    printf '%s:%s\n' "$(cat "$d/idVendor" 2>/dev/null)" "$(cat "$d/idProduct" 2>/dev/null)"
+  done
+}
+
+has_id() {
+  # has_id "<id list>" : true if any listed vvvv:pppp is currently present.
+  _ids="$(usb_ids)"
+  for want in $1; do
+    for have in $_ids; do [ "$have" = "$want" ] && return 0; done
+  done
+  return 1
+}
+
+log() {
+  # Echo to the user AND append a timestamped line to the diagnosis log.
+  echo "$*"
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null || true
+}
+
+capture() {
+  # Dump recent dmesg + USB/module state to the log on a failure, for later diagnosis.
+  {
+    echo "---- $(date '+%Y-%m-%d %H:%M:%S') capture: $* ----"
+    echo "[usb] $(usb_ids | sort -u | tr '\n' ' ')"
+    echo "[mod] $(for m in $unload_order; do d=/sys/module/$(echo "$m"|tr - _); [ -d "$d" ] && printf '%s ' "$m"; done)"
+    echo "[net] $(ls -d /sys/class/net/wlan* 2>/dev/null | tr '\n' ' ')"
+    dmesg 2>/dev/null | tail -30
+  } >> "$LOG" 2>/dev/null || true
+}
+
+acquire_lock() {
+  # Atomic mkdir lock so a watcher and a manual up/down can never race the USB tree.
+  # Breaks a stale lock whose owner PID is gone.
+  _t=0
+  while ! mkdir "$LOCKDIR" 2>/dev/null; do
+    _p="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+    if [ -n "$_p" ] && [ ! -d "/proc/$_p" ]; then
+      rm -rf "$LOCKDIR" 2>/dev/null; continue
+    fi
+    _t=$((_t+1))
+    if [ "$_t" -ge 30 ]; then
+      log "[!!] another rm12-usbwifi holds the lock (pid ${_p:-?}) — aborting"
+      return 1
+    fi
+    sleep 1
+  done
+  echo $$ > "$LOCKDIR/pid" 2>/dev/null || true
+  trap 'rm -rf "$LOCKDIR" 2>/dev/null' EXIT INT TERM
+  return 0
+}
+
+adapter_usb_node() {
+  # Echo the bus node dir name (e.g. "1-1", "2-1") of the first enumerated adapter we
+  # recognise. Used only for device-level recovery — never the controller node.
+  for d in /sys/bus/usb/devices/*; do
+    [ -f "$d/idVendor" ] && [ -f "$d/idProduct" ] || continue
+    _id="$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)"
+    for want in $all_ids; do
+      [ "$_id" = "$want" ] && { basename "$d"; return 0; }
+    done
+  done
+  return 1
+}
+
+node_has_netdev() {
+  # True if the adapter at bus node $1 has produced a wlanN (driver bound + probed).
+  for i in /sys/bus/usb/devices/"$1":*/net/*; do [ -e "$i" ] && return 0; done
+  return 1
+}
+
+rebind_device() {
+  # Device-level USB unbind/rebind of ONE adapter node. This re-runs the driver probe
+  # (fixes the "enumerated but never got a netdev" case, e.g. ath9k after a failed fw
+  # load, or a probe that raced a dirty unplug). SAFE: it touches only the device, NOT
+  # the dwc3/xhci controller. Controller-level resets on this SoC wedge the OTG port
+  # unrecoverably (reboot-only) — do NOT add them here.
+  [ -n "$1" ] || return 1
+  log "[*] device-level USB rebind of $1 (recovery; controller untouched)"
+  echo "$1" > /sys/bus/usb/drivers/usb/unbind 2>/dev/null || true
+  sleep 1
+  echo "$1" > /sys/bus/usb/drivers/usb/bind 2>/dev/null || true
+}
+
+unload_modules() {
+  # Unload every external stack, leaves first. Kernel normalises '-'->'_' in module
+  # names; rmmod must use the real name or an unplugged stack won't unload.
+  for m in $unload_order; do
+    _mod="$(echo "$m" | tr '-' '_')"
+    [ -d "/sys/module/$_mod" ] || continue
+    rmmod "$_mod" 2>/dev/null && log "[OK] rmmod $_mod" || log "[*] $_mod busy/in-use (left loaded)"
+  done
+}
+
+clean_stale() {
+  # Residue from a dirty unplug (yank without `down`): external modules still loaded but
+  # NO external adapter on USB. Unload them so the next bring-up starts clean.
+  if ! has_id "$all_ids"; then
+    for m in $unload_order; do
+      _mod="$(echo "$m" | tr '-' '_')"
+      [ -d "/sys/module/$_mod" ] || continue
+      rmmod "$_mod" 2>/dev/null && log "[*] cleaned stale module $_mod (no adapter present)"
+    done
+  fi
+}
+
+pm_fixes() {
+  # Keep the OTG port powered: the mt76/ath dongles drop off under runtime PM.
+  # Per-PORT, not per-driver, so this is shared by both stacks.
+  echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null || true
+  echo "$WAKELOCK" > /sys/power/wake_lock 2>/dev/null || true
+  svc power stayon true >/dev/null 2>&1 || true
+  # dwc3/xhci controller + every USB device: pin power/control = on.
+  echo on > /sys/bus/platform/devices/a600000.ssusb/power/control 2>/dev/null || true
+  # Guard the globs: with no USB device enumerated (e.g. a wedged port) the pattern
+  # stays literal and the redirect noisily fails — skip when it matched nothing.
+  for p in /sys/bus/usb/devices/*/power/control; do [ -e "$p" ] && echo on > "$p" 2>/dev/null || true; done
+  for p in /sys/bus/usb/devices/*/power/autosuspend_delay_ms; do [ -e "$p" ] && echo -1 > "$p" 2>/dev/null || true; done
+}
+
+set_fw_path() {
+  # Point the kernel firmware loader at our staged dir (mt7662*.bin / htc_9271.fw).
+  [ -d "$FW" ] || return 0
+  echo "$FW" > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+}
+
+mt76_modeswitch() {
+  # Zero-CD MT7612U models boot as a USB mass-storage "CD" (0e8d:2870) and must be
+  # mode-switched to the runtime radio ID (0e8d:7612). mt76x2u does NOT bind 0e8d:2870,
+  # so without this the dongle never becomes a wlanN. Standard MediaTek eject message.
+  # Android has no usb_modeswitch; fall back to the one in the Kali chroot. Its libusb
+  # enumerates via /proc + /sys + /dev/bus/usb, which a fresh (post-reboot) chroot does
+  # NOT have mounted — without them usb_modeswitch reports "No devices found" and the
+  # switch silently no-ops. Ensure those binds first (idempotent).
+  _MSG=5553424312345678000000000000061b000000020000000000000000000000
+  if command -v usb_modeswitch >/dev/null 2>&1; then
+    usb_modeswitch -v 0x0e8d -p 0x2870 -M "$_MSG" >/dev/null 2>&1 \
+      || usb_modeswitch -v 0x0e8d -p 0x2870 -K >/dev/null 2>&1 || true
+  elif [ -x "$CHROOT/usr/sbin/usb_modeswitch" ]; then
+    [ -e "$CHROOT/proc/cpuinfo" ]       || mount -t proc proc "$CHROOT/proc"   2>/dev/null || true
+    [ -e "$CHROOT/sys/bus" ]            || mount -t sysfs sysfs "$CHROOT/sys"  2>/dev/null || true
+    if [ ! -d "$CHROOT/dev/bus/usb/001" ] && [ ! -d "$CHROOT/dev/bus/usb/002" ]; then
+      mkdir -p "$CHROOT/dev/bus/usb" 2>/dev/null
+      mount --bind /dev/bus/usb "$CHROOT/dev/bus/usb" 2>/dev/null || true
+    fi
+    chroot "$CHROOT" /usr/sbin/usb_modeswitch -v 0x0e8d -p 0x2870 -M "$_MSG" >/dev/null 2>&1 || true
+  else
+    echo "[!!] MT7612U in CD mode but no usb_modeswitch (Android PATH or $CHROOT)"
+  fi
+}
+
+load_stack() {
+  # $1 = subdir under $EXT, $2 = space-separated module base names in dep order.
+  _dir="$EXT/$1"
+  if [ ! -d "$_dir" ]; then
+    echo "[!!] module dir missing: $_dir — run rm12-sync-payload"
+    return 1
+  fi
+  for m in $2; do
+    # already loaded? (kernel normalises '-' to '_' in /sys/module)
+    _sys="/sys/module/$(echo "$m" | tr '-' '_')"
+    [ -d "$_sys" ] && continue
+    _ko="$_dir/$m.ko"
+    if [ ! -f "$_ko" ]; then echo "[!!] missing $_ko"; return 1; fi
+    if insmod "$_ko" 2>/tmp/rm12_usbwifi.err; then
+      echo "[OK] insmod $m"
+    else
+      # EEXIST means a same-named in-kernel/vendor module already provides it — fine.
+      if grep -qiE 'File exists|already' /tmp/rm12_usbwifi.err; then
+        echo "[*] $m already provided"
+      else
+        echo "[!!] insmod $m failed: $(cat /tmp/rm12_usbwifi.err)"
+        return 1
+      fi
+    fi
+  done
+  return 0
+}
+
+show_ifaces() {
+  for n in /sys/class/net/wlan*; do
+    [ -e "$n" ] || continue
+    echo "[*] $(basename "$n")  phy=$(cat "$n/phy80211/name" 2>/dev/null || echo '?')  mac=$(cat "$n/address" 2>/dev/null)"
+  done
+}
+
+# --- subcommands ----------------------------------------------------------
+do_up() {
+  force="$1"
+  acquire_lock || return 1
+  clean_stale          # clear any dirty-unplug residue before we detect/load
+  pm_fixes
+  set_fw_path
+
+  if [ -z "$force" ]; then
+    if   has_id "$MT76_RUNTIME"; then force=mt76
+    elif has_id "$ATH_RUNTIME";  then force=ath9k
+    elif has_id "$RTL_RUNTIME";  then force=rtl
+    elif has_id "$MT76_BOOT";    then force=mt76;  echo "[*] MT7612U in modeswitch/CD mode — will try usb_modeswitch"
+    elif has_id "$ATH_BOOT";     then force=ath9k; echo "[*] AR9271 in bootloader mode (0cf3:20ff) — ath9k_htc will upload firmware"
+    else
+      echo "[!!] no known external adapter detected on USB. IDs present:"; usb_ids | sort -u | sed 's/^/     /'
+      echo "     Plug the MT7612U or AR9271 into the USB-C port and re-run."
+      return 1
+    fi
+    echo "[*] detected adapter -> $force stack"
+  fi
+
+  if [ "$force" = mt76 ]; then
+    # If the dongle is still a Zero-CD mass-storage device, flip it to runtime mode
+    # and wait for the radio ID (0e8d:7612) to re-enumerate before loading the stack.
+    if has_id "$MT76_BOOT" && ! has_id "$MT76_RUNTIME"; then
+      echo "[*] MT7612U in CD mode (0e8d:2870) — mode-switching to runtime"
+      mt76_modeswitch
+      _n=0
+      while ! has_id "$MT76_RUNTIME" && [ "$_n" -lt 10 ]; do sleep 1; _n=$((_n+1)); done
+      has_id "$MT76_RUNTIME" && echo "[OK] switched to runtime mode" \
+        || echo "[!!] still in CD mode after modeswitch — check usb_modeswitch"
+    fi
+    load_stack mt76 "$mt76_order" || return 1
+  elif [ "$force" = ath9k ]; then
+    load_stack ath9k "$ath_order" || return 1
+  elif [ "$force" = rtl ]; then
+    # FullMAC single module; firmware is embedded in the .ko (no fw path needed).
+    load_stack rtl "$rtl_order" || return 1
+  else
+    echo "[!!] unknown stack '$force' (expected mt76, ath9k or rtl)"; return 1
+  fi
+
+  # Give the USB probe + firmware upload a moment.
+  sleep 2
+
+  # Self-heal: the adapter is enumerated but the driver never produced a netdev (a probe
+  # that raced a dirty unplug, or ath9k not re-probing after an earlier failed fw load).
+  # One device-level rebind re-runs the probe. Re-check once; don't loop (avoid thrash).
+  _node="$(adapter_usb_node)"
+  if [ -n "$_node" ] && ! node_has_netdev "$_node"; then
+    log "[*] $_node enumerated but no wlanN yet — attempting one recovery rebind"
+    rebind_device "$_node"
+    sleep 3
+    node_has_netdev "$_node" || { log "[!!] still no netdev after rebind"; capture "up: no netdev for $_node"; }
+  fi
+
+  echo "=== external Wi-Fi bring-up ==="
+  show_ifaces
+  echo "Go monitor+inject on the new interface, e.g.:  iw dev wlan1 set type monitor"
+}
+
+do_down() {
+  acquire_lock || return 1
+  unload_modules
+  echo "$WAKELOCK" > /sys/power/wake_unlock 2>/dev/null || true
+  log "[OK] released OTG wakelock"
+}
+
+do_heal() {
+  # Explicit recovery entry point (also what `up` does inline). Clears dirty-unplug
+  # residue; if an adapter is enumerated but has no netdev, does ONE device-level
+  # rebind. Never resets the controller. Safe to run any time.
+  acquire_lock || return 1
+  clean_stale
+  _node="$(adapter_usb_node)"
+  if [ -z "$_node" ]; then
+    log "[*] heal: no external adapter enumerated — nothing to do"
+    return 0
+  fi
+  if node_has_netdev "$_node"; then
+    log "[*] heal: $_node already has a netdev — healthy"
+    return 0
+  fi
+  log "[*] heal: $_node enumerated without a netdev — rebinding"
+  rebind_device "$_node"
+  sleep 3
+  if node_has_netdev "$_node"; then
+    log "[OK] heal: netdev restored on $_node"
+  else
+    log "[!!] heal: $_node still has no netdev (modules loaded? run 'up')"
+    capture "heal: no netdev for $_node"
+  fi
+}
+
+do_status() {
+  echo "=== USB devices ==="; usb_ids | sort | uniq -c | sed 's/^/  /'
+  echo "=== loaded external 80211 modules ==="
+  for m in $mt76_order $ath_order $rtl_order; do
+    _sys="/sys/module/$(echo "$m" | tr '-' '_')"
+    [ -d "$_sys" ] && echo "  [loaded] $m"
+  done
+  echo "=== interfaces ==="; show_ifaces
+  echo "=== firmware path ==="; cat /sys/module/firmware_class/parameters/path 2>/dev/null | sed 's/^/  /'
+}
+
+case "${1:-up}" in
+  up)     shift 2>/dev/null; do_up "$1" ;;
+  down)   do_down ;;
+  heal)   do_heal ;;
+  status) do_status ;;
+  *)      echo "usage: rm12-usbwifi {up [mt76|ath9k|rtl]|down|heal|status}"; exit 2 ;;
+esac
