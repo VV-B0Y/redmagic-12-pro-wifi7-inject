@@ -8,3 +8,11 @@
 __pycache__/
 *.pyc
 .DS_Store
+*.ko
+/rfctl
+/1
+HANDOFF.md
+PHONE_SECURITY_ASSESSMENT.md
+XDA_POST.txt
+kernel/scratch/
+releases/*.zip
