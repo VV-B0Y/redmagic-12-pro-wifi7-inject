@@ -23,6 +23,10 @@ Production-grade, 2-way over-the-air dual-band (**2.4 GHz & 5 GHz**, with 6 GHz 
   - PATH-independent `iw` shim with a **same-channel `-110` guard** (prevents `qca_cld3_fig_v2`'s `-ETIMEDOUT` on no-op same-frequency sets).
   - `heal_chroot_storage()` repairs stale or missing Kali & Stryker `/sdcard` mounts by binding the FUSE view (`/storage/emulated/0/...`). It never binds raw `/data/media/0`: NetHunter's `bootkali_init` can't detect such a mount and runs `rm -rf` through it, wiping internal storage.
   - **1-Tap Post-Reboot Bootstrap (`rm12-init`)** syncs payload, heals storage mounts, verifies the reversible RedMagicOS/ZTE FOTA OTA blocker, starts `rm12-watchdog`, and runs `rfctl safety`.
+- **External USB Wi-Fi Adapters (`rm12-usbwifi`):** Three out-of-tree driver stacks built against the stock GKI `6.18.21` kernel — **MT7612U** (`mt76x2u`), **AR9271** (`ath9k_htc`), and a ported **RTL8812AU** (`88XXau`, vendor FullMAC) — bring up a second radio (`wlanN`) alongside the internal `wlan0`, with monitor RX + injection TX verified on all three. `rm12-usbwifi up` auto-detects the plugged dongle, applies the OTG power-management fixes it needs, and brings it up; clean down-before-unplug hot-swapping between adapters is proven across repeated cycles with no reboot. See [docs/EXTERNAL_ADAPTERS.md](docs/EXTERNAL_ADAPTERS.md).
+- **Guided Handshake Hunt (`rm12-wifite` / `rfctl` → `[a]`):** A wifite-style flow — scan, ranked target table, pick targets (single/list/range/all), then per-target deauth-assist + capture + crack. Capture and cracking are decoupled (auto-crack is opt-in) and cracking runs detached/niced so Wi-Fi comes back immediately instead of blocking on the dictionary run.
+- **Stryker / NetHunter Hardening:** A scoped, one-shot restore watchdog (`rm12-stryker-restore-watch`) returns the radio to managed Wi-Fi automatically after a Stryker-driven capture ends by success, failure, abort, or crash — independent of the Stryker process, and it never reverts while a capture socket or injector TX is still active. `rm12-sync-payload` also hardens NetHunter's chroot bootstrap against the raw-`/sdcard`-bind storage wipe, and prunes its own retired/renamed shims on resync without touching unrelated tools.
+- **Wi-Fi Sensing Research (exploratory, shelved):** `src/rm12-sense/` and `kernel/rm12_wifi_sense.c` / `rm12_cfr_*.c` hold the spectral/CFR ("Wi-Fi-as-radar") research — a companion LKM that can clear the stock driver's firmware-level spectral feature-gate and runtime-enable the CFR component. A usable capture/egress pipeline on top of that was more effort than this project currently has time for, so it's archived in the repo rather than wired into the main tools. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Verified Live Hardware Benchmarks
 
@@ -44,16 +48,26 @@ Production-grade, 2-way over-the-air dual-band (**2.4 GHz & 5 GHz**, with 6 GHz 
 ```text
 redmagic-12-pro-wifi7-inject/
 ├── kernel/
-│   ├── rm12_mon_inject.c          # Companion LKM source (GKI 6.18.21, ARM64 KCFI)
+│   ├── rm12_mon_inject.c          # Companion LKM source (GKI 6.18.21, ARM64 KCFI) — monitor + inject
+│   ├── rm12_wifi_sense.c          # Spectral feature-gate clear + CFR runtime-enable (research, shelved)
+│   ├── rm12_cfr_{probe,enable,capture,sink_main,sink_tramp.S}  # CFR egress research modules (shelved)
 │   ├── Makefile / build.sh        # Out-of-tree Clang/LLVM build helpers
+│   └── build_{ath9k,mt76,rtl,cfr}.sh  # Per-driver out-of-tree build scripts
 ├── prebuilt/
 │   └── rm12_mon_inject.ko         # Built for 6.18.21-android17-5-gedb80646c73d-ab16663371-4k (385 KB)
+├── src/rm12-sense/                # Spectral/CFR capture core + motion detector (research, shelved)
 ├── android/
 │   └── rm12-rf-tile/              # Native Android Quick-Settings Tile & Control App (Kotlin)
 ├── scripts/
 │   ├── rfctl                      # Interactive 1-word playbook, radio & safety menu (alias: rm12)
 │   ├── rm12-wifi                  # CLI harness (mon/scan-rank/tune/hop/health/safety/ota/managed/reset)
+│   ├── rm12-wifite                # wifite-style guided scan -> target table -> deauth -> capture -> crack
+│   ├── rm12-auto                  # Non-interactive/JSON orchestrator over rm12-wifite
+│   ├── rm12-usbwifi               # Bring-up for external USB Wi-Fi adapters (mt76 / ath9k / 88XXau)
 │   ├── rm12-init                  # 1-tap post-reboot bootstrap (sync + FUSE heal + OTA + watchdog + safety)
+│   ├── rm12-sync-payload          # Syncs shims/.ko payload to Android + any chroot; prunes retired shims
+│   ├── rm12-stryker-restore-watch # Stryker-scoped one-shot monitor->managed restore watchdog
+│   ├── rm12-stryker-prefs         # Stryker custom-command guidance (encrypted prefs)
 │   ├── rm12-mon-watchdog          # Kernel AF_PACKET auto-managed Wi-Fi watchdog daemon
 │   ├── rm12-watchdog              # Watchdog CLI (status/on/off/set <min>/log)
 │   ├── rf-triage                  # Optional 100% offline capture AI triage via local HTP0 NPU
@@ -61,6 +75,9 @@ redmagic-12-pro-wifi7-inject/
 │   ├── iw                         # PATH-independent shim with same-channel -110 guard & tx_freq sync
 │   ├── airmon-ng                  # Chroot shim recognizing qca_cld3_fig_v2 + rm12_mon_inject
 │   └── hcxdumptool                # Chroot shim protecting internal wlan0 from down/up -EINVAL wedges
+├── docs/
+│   ├── EXTERNAL_ADAPTERS.md       # External USB Wi-Fi adapter bring-up, staging & gotchas
+│   └── ROADMAP.md                 # RF-first program roadmap + sensing research status
 ├── releases/
 │   ├── rm12_wifi7_rfctl-v1.0.zip  # Drop-in KernelSU / Magisk module (recommended!)
 │   └── rm12-rf-tile-v1.0.apk      # RM12 RF Quick-Settings Tile & Control App APK
@@ -89,6 +106,11 @@ rm12-wifi scan-aps       # List ALL APs in range, ranked by # of associated clie
 rm12-wifi handshake      # Interactive: scan -> pick AP(s) (1 / 1,3,5 / 2-4 / all) -> capture + validate + crack
 rm12-wifi handshake all  # Mass capture (Stryker-style all-channel airodump + mdk4) with live handshake counter
 rm12-wifi hs-check <cap> # Validate/analyse a capture (tshark + cowpatty + aircrack + hcxpcapngtool crackable-pair check)
+rfctl hunt / rm12-wifite hunt   # Guided: scan -> ranked target table -> pick (1,3-5 or all) -> deauth/capture/crack
+rm12-wifite scan         # Passive ranked scan only (no radio changes beyond scanning)
+rm12-usbwifi up          # Auto-detect & bring up a plugged external adapter (MT7612U / AR9271 / RTL8812AU)
+rm12-usbwifi status      # USB IDs, loaded modules, wlanN, firmware path
+rm12-usbwifi down        # Unload all external adapter stacks + release the OTG wakelock
 rm12-wifi mon            # Smart auto-select best channel and enable Monitor + Hidden STA TX
 rm12-wifi mon 5805       # Override: enable Monitor + TX on 5 GHz Ch 161 (5805 MHz)
 rm12-wifi hop smart 0.4  # Smart-hop across populated channels only
