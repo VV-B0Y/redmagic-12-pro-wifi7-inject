@@ -9,6 +9,7 @@ KALI="${RM12_KALI:-/data/local/nhsystem/kali-arm64}"
 STRYKER="${RM12_STRYKER:-/data/local/stryker/release}"
 NHSYSTEM="${RM12_NHSYSTEM:-/data/local/nhsystem}"
 HOSTBIN="${RM12_HOST_BIN:-/data/adb/ksu/bin}"
+FIRMWARE="${RM12_FIRMWARE:-/data/local/nh_firmware}"
 
 mkdir -p "$NHSYSTEM" "$HOSTBIN"
 
@@ -40,6 +41,29 @@ prune_orphans() {
 if [ -f "$PAYLOAD/rm12_mon_inject.ko" ]; then
     cp -f "$PAYLOAD/rm12_mon_inject.ko" "$NHSYSTEM/rm12_mon_inject.ko"
     chmod 644 "$NHSYSTEM/rm12_mon_inject.ko"
+fi
+
+# 1b. Stage external USB Wi-Fi adapter driver stacks (MT7612U/AR9271/RTL8812AU),
+#     prebuilt for this exact GKI kernel and shipped in the module payload, so
+#     `rm12-usbwifi up` works out of the box with no on-device build step.
+if [ -d "$PAYLOAD/ext80211" ]; then
+    for sub in mt76 ath9k rtl; do
+        [ -d "$PAYLOAD/ext80211/$sub" ] || continue
+        mkdir -p "$NHSYSTEM/ext80211/$sub"
+        for f in "$PAYLOAD/ext80211/$sub"/*.ko; do
+            [ -f "$f" ] || continue
+            cp -f "$f" "$NHSYSTEM/ext80211/$sub/$(basename "$f")"
+            chmod 644 "$NHSYSTEM/ext80211/$sub/$(basename "$f")"
+        done
+    done
+fi
+if [ -d "$PAYLOAD/firmware" ]; then
+    mkdir -p "$FIRMWARE"
+    for f in "$PAYLOAD/firmware"/*; do
+        [ -f "$f" ] || continue
+        cp -f "$f" "$FIRMWARE/$(basename "$f")"
+        chmod 644 "$FIRMWARE/$(basename "$f")"
+    done
 fi
 
 # 2. Cache stock qca_cld3_fig_v2.ko so `rfctl reset` works cleanly from chroots

@@ -14,11 +14,16 @@ for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool \
     printf '#!/bin/sh\necho stub %s\n' "$f" > "$PAY/$f"
 done
 printf 'FAKEKO' > "$PAY/rm12_mon_inject.ko"
+mkdir -p "$PAY/ext80211/mt76" "$PAY/ext80211/ath9k" "$PAY/ext80211/rtl" "$PAY/firmware"
+printf 'FAKEMT76' > "$PAY/ext80211/mt76/mt76x2u.ko"
+printf 'FAKEATH9K' > "$PAY/ext80211/ath9k/ath9k_htc.ko"
+printf 'FAKERTL' > "$PAY/ext80211/rtl/88XXau.ko"
+printf 'FAKEFW' > "$PAY/firmware/mt7662.bin"
 
 run_sync() { # $1 = case root ; echoes exit code
     root="$1"
     RM12_PAYLOAD="$PAY" RM12_KALI="$root/kali" RM12_STRYKER="$root/stryker" \
-    RM12_NHSYSTEM="$root/nhsystem" RM12_HOST_BIN="$root/hostbin" \
+    RM12_NHSYSTEM="$root/nhsystem" RM12_HOST_BIN="$root/hostbin" RM12_FIRMWARE="$root/firmware" \
     sh "$SCRIPT" > "$root/out.log" 2>&1
     echo $?
 }
@@ -77,6 +82,17 @@ rc=$(run_sync "$C")                                      # 2nd run: should prune
 [ -e "$C/hostbin/mytool" ] && pass "orphan: unrelated host tool preserved" || bad "orphan: deleted unrelated host tool"
 [ -e "$C/kali/usr/local/bin/mytool" ] && pass "orphan: unrelated chroot tool preserved" || bad "orphan: deleted unrelated chroot tool"
 [ -e "$C/hostbin/rm12-wifi" ] && pass "orphan: managed shim still present" || bad "orphan: managed shim removed"
+
+# --- test_ext80211_staging ---
+# Prebuilt external-adapter modules + firmware in the payload must land at the paths
+# rm12-usbwifi/rm12-init expect, with no on-device build step required.
+C="$(mktemp -d)"; mkdir -p "$C/kali/usr/local/bin"
+rc=$(run_sync "$C")
+[ "$rc" = 0 ] && pass "ext80211: exit 0" || bad "ext80211: exit $rc"
+[ -f "$C/nhsystem/ext80211/mt76/mt76x2u.ko" ] && pass "ext80211: mt76 staged" || bad "ext80211: mt76 missing"
+[ -f "$C/nhsystem/ext80211/ath9k/ath9k_htc.ko" ] && pass "ext80211: ath9k staged" || bad "ext80211: ath9k missing"
+[ -f "$C/nhsystem/ext80211/rtl/88XXau.ko" ] && pass "ext80211: rtl staged" || bad "ext80211: rtl missing"
+[ -f "$C/firmware/mt7662.bin" ] && pass "ext80211: firmware staged" || bad "ext80211: firmware missing"
 
 echo "---"
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "FAILURES"

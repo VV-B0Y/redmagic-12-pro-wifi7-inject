@@ -11,9 +11,21 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREBUILT_KO = os.path.join(HERE, "prebuilt", "rm12_mon_inject.ko")
+PREBUILT_EXT80211 = os.path.join(HERE, "prebuilt", "ext80211")
 SCRIPTS_DIR = os.path.join(HERE, "scripts")
 RELEASES_DIR = os.path.join(HERE, "releases")
 OUT_ZIP = os.path.join(RELEASES_DIR, "rm12_wifi7_rfctl-v1.1.zip")
+
+# External USB adapter driver stacks + firmware, prebuilt for the exact GKI kernel
+# build this repo targets (see README "Tested Environment"). Bundled so rm12-usbwifi
+# works with no on-device build step. Staged by rm12-sync-payload into
+# /data/local/nhsystem/ext80211/{mt76,ath9k,rtl} and /data/local/nh_firmware.
+EXT80211_MODULES = {
+    "mt76": ["mt76.ko", "mt76-usb.ko", "mt76x02-lib.ko", "mt76x02-usb.ko", "mt76x2-common.ko", "mt76x2u.ko"],
+    "ath9k": ["ath.ko", "ath9k_common.ko", "ath9k_htc.ko", "ath9k_hw.ko"],
+    "rtl": ["88XXau.ko"],
+}
+EXT80211_FIRMWARE = ["mt7662.bin", "mt7662_rom_patch.bin", "htc_9271.fw"]
 
 MODULE_PROP = """id=rm12_wifi7_rfctl
 name=RedMagic 12 Pro Wi-Fi 7 Monitor+TX Suite (rfctl)
@@ -149,6 +161,15 @@ def main():
         add_file(zf, "payload/rm12_mon_inject.ko", PREBUILT_KO, 0o644)
         for fn in PAYLOAD_SCRIPTS:
             add_file(zf, f"payload/{fn}", os.path.join(SCRIPTS_DIR, fn), 0o755)
+        for sub, kos in EXT80211_MODULES.items():
+            for ko in kos:
+                src = os.path.join(PREBUILT_EXT80211, sub, ko)
+                if os.path.isfile(src):
+                    add_file(zf, f"payload/ext80211/{sub}/{ko}", src, 0o644)
+        for fw in EXT80211_FIRMWARE:
+            src = os.path.join(PREBUILT_EXT80211, "firmware", fw)
+            if os.path.isfile(src):
+                add_file(zf, f"payload/firmware/{fw}", src, 0o644)
 
     print(f"[OK] Built {OUT_ZIP} ({os.path.getsize(OUT_ZIP):,} bytes)")
     with zipfile.ZipFile(OUT_ZIP, "r") as zf:

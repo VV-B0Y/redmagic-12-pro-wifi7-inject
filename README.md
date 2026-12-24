@@ -23,7 +23,7 @@ Production-grade, 2-way over-the-air dual-band (**2.4 GHz & 5 GHz**, with 6 GHz 
   - PATH-independent `iw` shim with a **same-channel `-110` guard** (prevents `qca_cld3_fig_v2`'s `-ETIMEDOUT` on no-op same-frequency sets).
   - `heal_chroot_storage()` repairs stale or missing Kali & Stryker `/sdcard` mounts by binding the FUSE view (`/storage/emulated/0/...`). It never binds raw `/data/media/0`: NetHunter's `bootkali_init` can't detect such a mount and runs `rm -rf` through it, wiping internal storage.
   - **1-Tap Post-Reboot Bootstrap (`rm12-init`)** syncs payload, heals storage mounts, verifies the reversible RedMagicOS/ZTE FOTA OTA blocker, starts `rm12-watchdog`, and runs `rfctl safety`.
-- **External USB Wi-Fi Adapters (`rm12-usbwifi`):** Three out-of-tree driver stacks built against the stock GKI `6.18.21` kernel — **MT7612U** (`mt76x2u`), **AR9271** (`ath9k_htc`), and a ported **RTL8812AU** (`88XXau`, vendor FullMAC) — bring up a second radio (`wlanN`) alongside the internal `wlan0`, with monitor RX + injection TX verified on all three. `rm12-usbwifi up` auto-detects the plugged dongle, applies the OTG power-management fixes it needs, and brings it up; clean down-before-unplug hot-swapping between adapters is proven across repeated cycles with no reboot. See [docs/EXTERNAL_ADAPTERS.md](docs/EXTERNAL_ADAPTERS.md).
+- **External USB Wi-Fi Adapters (`rm12-usbwifi`), prebuilt — no on-device build step:** Three out-of-tree driver stacks built against the stock GKI `6.18.21` kernel — **MT7612U** (`mt76x2u`), **AR9271** (`ath9k_htc`), and a ported **RTL8812AU** (`88XXau`, vendor FullMAC) — bring up a second radio (`wlanN`) alongside the internal `wlan0`, with monitor RX + injection TX verified on all three. They ship prebuilt in the drop-in module and are staged automatically by `rm12-sync-payload`, same as `rm12_mon_inject.ko`. `rm12-usbwifi up` auto-detects the plugged dongle, applies the OTG power-management fixes it needs, and brings it up; clean down-before-unplug hot-swapping between adapters is proven across repeated cycles with no reboot. See [docs/EXTERNAL_ADAPTERS.md](docs/EXTERNAL_ADAPTERS.md).
 - **Guided Handshake Hunt (`rm12-wifite` / `rfctl` → `[a]`):** A wifite-style flow — scan, ranked target table, pick targets (single/list/range/all), then per-target deauth-assist + capture + crack. Capture and cracking are decoupled (auto-crack is opt-in) and cracking runs detached/niced so Wi-Fi comes back immediately instead of blocking on the dictionary run.
 - **Stryker / NetHunter Hardening:** A scoped, one-shot restore watchdog (`rm12-stryker-restore-watch`) returns the radio to managed Wi-Fi automatically after a Stryker-driven capture ends by success, failure, abort, or crash — independent of the Stryker process, and it never reverts while a capture socket or injector TX is still active. `rm12-sync-payload` also hardens NetHunter's chroot bootstrap against the raw-`/sdcard`-bind storage wipe, and prunes its own retired/renamed shims on resync without touching unrelated tools.
 - **Wi-Fi Sensing Research (exploratory, shelved):** `src/rm12-sense/` and `kernel/rm12_wifi_sense.c` / `rm12_cfr_*.c` hold the spectral/CFR ("Wi-Fi-as-radar") research — a companion LKM that can clear the stock driver's firmware-level spectral feature-gate and runtime-enable the CFR component. A usable capture/egress pipeline on top of that was more effort than this project currently has time for, so it's archived in the repo rather than wired into the main tools. See [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -54,7 +54,8 @@ redmagic-12-pro-wifi7-inject/
 │   ├── Makefile / build.sh        # Out-of-tree Clang/LLVM build helpers
 │   └── build_{ath9k,mt76,rtl,cfr}.sh  # Per-driver out-of-tree build scripts
 ├── prebuilt/
-│   └── rm12_mon_inject.ko         # Built for 6.18.21-android17-5-gedb80646c73d-ab16663371-4k (385 KB)
+│   ├── rm12_mon_inject.ko         # Built for 6.18.21-android17-5-gedb80646c73d-ab16663371-4k (385 KB)
+│   └── ext80211/                  # Prebuilt external adapter .ko + firmware (mt76/ath9k/rtl), same kernel build
 ├── src/rm12-sense/                # Spectral/CFR capture core + motion detector (research, shelved)
 ├── android/
 │   └── rm12-rf-tile/              # Native Android Quick-Settings Tile & Control App (Kotlin)
@@ -86,6 +87,8 @@ redmagic-12-pro-wifi7-inject/
 ```
 
 ## Quick Install
+
+> **Compatibility:** every `.ko` in this release (`rm12_mon_inject.ko` + the external adapter stacks) is prebuilt for the exact kernel build in "Tested Environment" above (`uname -r` = `6.18.21-android17-5-gedb80646c73d-ab16663371-4k`) and the stock `qca_cld3_fig_v2 v5.2.1.173O` driver. Check your own `uname -r` first. A mismatch fails safely — `insmod` refuses to load a `.ko` built for a different kernel (vermagic check) rather than doing anything risky — but it won't work until you rebuild the relevant module(s) against your own kernel with the scripts in `kernel/`.
 
 ### Option A: Drop-In KernelSU Module + Quick-Settings Tile (Recommended)
 1. Download [`rm12_wifi7_rfctl-v1.1.zip`](https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/download/v1.1/rm12_wifi7_rfctl-v1.1.zip) (and optionally [`rm12-rf-tile-v1.0.apk`](releases/rm12-rf-tile-v1.0.apk)) from [Releases](../../releases).
