@@ -12,6 +12,30 @@ HOSTBIN="${RM12_HOST_BIN:-/data/adb/ksu/bin}"
 
 mkdir -p "$NHSYSTEM" "$HOSTBIN"
 
+# Canonical sets of shim names this tool installs per destination. Used by prune_orphans
+# to delete shims a PRIOR install left behind after a rename/retirement, WITHOUT touching
+# the user's own unrelated tools in the same dir.
+HOST_MANAGED="rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs rm12-usbwifi rm12"
+CHROOT_MANAGED="rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool rm12-watchdog rm12-init rm12-stryker-restore-watch rm12"
+
+# Remove only our own stale shims (renamed/retired names) via a per-dir manifest dotfile.
+# Never deletes a name we still manage, and never a name we never installed, so other tools
+# sharing the dir are safe. $1=dir, $2=space-separated current managed names.
+prune_orphans() {
+    local dir="$1" current=" $2 " manifest old n
+    [ -d "$dir" ] || return 0
+    manifest="$dir/.rm12-manifest"
+    if [ -f "$manifest" ]; then
+        while IFS= read -r old; do
+            [ -n "$old" ] || continue
+            case "$current" in *" $old "*) continue ;; esac
+            rm -f "$dir/$old"
+        done < "$manifest"
+    fi
+    : > "$manifest"
+    for n in $2; do printf '%s\n' "$n" >> "$manifest"; done
+}
+
 # 1. Install companion kernel module (loaded on-demand in RAM via insmod)
 if [ -f "$PAYLOAD/rm12_mon_inject.ko" ]; then
     cp -f "$PAYLOAD/rm12_mon_inject.ko" "$NHSYSTEM/rm12_mon_inject.ko"
@@ -25,7 +49,7 @@ if [ -f /vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko ] && [ ! -f "$NHSYSTEM/qca_c
 fi
 
 # 3. Install Android root binaries (host bin dir)
-for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs; do
+for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs rm12-usbwifi; do
     [ -f "$PAYLOAD/$f" ] || continue
     rm -f "$HOSTBIN/$f"
     cp -f "$PAYLOAD/$f" "$HOSTBIN/$f"
@@ -34,6 +58,7 @@ for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-ini
 done
 rm -f "$HOSTBIN/rm12"
 ln -s rfctl "$HOSTBIN/rm12"
+prune_orphans "$HOSTBIN" "$HOST_MANAGED"
 
 # 4. Sync into any detected chroot (Kali NetHunter, Stryker). A chroot is "present"
 #    only if it has usr/local/bin; a half-bootstrapped tree is skipped.
@@ -72,6 +97,7 @@ WD_EOF
 exec nsenter -t 1 -m -r -- /data/adb/ksu/bin/rm12-init "$@"
 INIT_EOF
     chmod 755 "$root/usr/local/bin/rm12-watchdog" "$root/usr/local/bin/rm12-init"
+    prune_orphans "$root/usr/local/bin" "$CHROOT_MANAGED"
 }
 
 sync_chroot "$KALI" "$KALI/lib/modules"

@@ -9,6 +9,13 @@ fi
 
 echo "=== RM12 Pro Post-Reboot Bootstrap ==="
 
+# 0. Relax kptr_restrict so the companion LKM can resolve qca_cld3_fig_v2 symbols from
+#    /proc/kallsyms on THIS boot (kernel ASLR re-randomizes every boot). Idempotent and
+#    RAM-only (reverts on reboot). Without this, re-establishing temp root needed a manual
+#    `echo 0 > /proc/sys/kernel/kptr_restrict` before the injector could load.
+echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null || true
+echo "[OK] kptr_restrict=$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null || echo '?')"
+
 # 1. Sync KSU module payload (shims, .ko, stock .ko hardlinks across Android/Kali/Stryker)
 SYNC=/data/adb/modules/rm12_wifi7_rfctl/sync_payload.sh
 if [ -f "$SYNC" ]; then
@@ -55,3 +62,34 @@ fi
 # 5. Run read-only device integrity & safety check
 echo ""
 /data/adb/ksu/bin/rm12-wifi safety
+
+# 6. Inject/capture readiness summary. We deliberately do NOT force monitor mode on boot
+#    (that would disable normal Wi-Fi); instead confirm the rig is armed so a single
+#    `mon-on <chan>` goes live with no manual fixups. Each line is best-effort/idempotent.
+echo ""
+echo "=== Inject/capture rig readiness ==="
+_ko=/data/local/nhsystem/rm12_mon_inject.ko
+[ -f "$_ko" ] || _ko=/lib/modules/rm12_mon_inject.ko
+if [ -f "$_ko" ]; then echo "[OK] companion .ko present: $_ko"; else echo "[!!] rm12_mon_inject.ko MISSING — run sync_payload"; fi
+if [ "$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)" = "0" ]; then echo "[OK] kptr_restrict relaxed (symbols resolvable)"; else echo "[!!] kptr_restrict not 0"; fi
+if [ -e /sys/module/qca_cld3_fig_v2/parameters/con_mode ]; then echo "[OK] qca_cld3_fig_v2 loaded (con_mode node present)"; else echo "[!!] qca_cld3_fig_v2 con_mode node missing"; fi
+if [ -d /sys/module/rm12_mon_inject ]; then
+  echo "[*] injector already loaded ($(cat /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null) MHz)"
+else
+  echo "[*] injector not loaded (on-demand). Go live:  mon-on <chan>   e.g. mon-on 6  or  mon-on 149"
+fi
+
+# 7. External USB Wi-Fi adapters (MT7612U / AR9271 / RTL8812AU). Like the injector, NOT
+#    loaded on boot — the OTG port may be empty and loading a stack with no device is
+#    pointless. Report staging so a single `rm12-usbwifi up` brings up the new wlanN with
+#    no manual fixups.
+_ext=/data/local/nhsystem/ext80211
+if [ -f "$_ext/mt76/mt76x2u.ko" ] || [ -f "$_ext/ath9k/ath9k_htc.ko" ] || [ -f "$_ext/rtl/88XXau.ko" ]; then
+  _have=""
+  [ -f "$_ext/mt76/mt76x2u.ko" ] && _have="${_have}MT7612U "
+  [ -f "$_ext/ath9k/ath9k_htc.ko" ] && _have="${_have}AR9271 "
+  [ -f "$_ext/rtl/88XXau.ko" ] && _have="${_have}RTL8812AU "
+  echo "[OK] external adapter drivers staged: ${_have}(bring up on-demand:  rm12-usbwifi up)"
+else
+  echo "[*] no external adapter drivers staged (optional; internal wlan0 unaffected)"
+fi

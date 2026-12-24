@@ -60,6 +60,24 @@ rc=$(run_sync "$C")
 [ "$rc" = 0 ] && pass "idempotent: 2nd run exit 0" || bad "idempotent: 2nd run exit $rc"
 [ -e "$C/stryker/usr/local/bin/rm12" ] && pass "idempotent: rm12 alias present" || bad "idempotent: rm12 alias missing"
 
+# --- test_orphan_prune ---
+# A retired/renamed shim recorded in a prior run's manifest must be removed on the next
+# sync; an unrelated tool the user put in the same dir (never in our manifest) must survive.
+C="$(mktemp -d)"; mkdir -p "$C/kali/usr/local/bin"
+run_sync "$C" >/dev/null                                 # 1st run: writes .rm12-manifest
+for d in "$C/hostbin" "$C/kali/usr/local/bin"; do
+    printf '#!/bin/sh\n' > "$d/rm12-auto"                # retired managed shim (orphan)
+    echo rm12-auto >> "$d/.rm12-manifest"               # prior run recorded it as managed
+    printf '#!/bin/sh\n' > "$d/mytool"                  # user's own tool, NOT managed
+done
+rc=$(run_sync "$C")                                      # 2nd run: should prune the orphan
+[ "$rc" = 0 ] && pass "orphan: exit 0" || bad "orphan: exit $rc"
+[ ! -e "$C/hostbin/rm12-auto" ] && pass "orphan: retired host shim pruned" || bad "orphan: host shim lingered"
+[ ! -e "$C/kali/usr/local/bin/rm12-auto" ] && pass "orphan: retired chroot shim pruned" || bad "orphan: chroot shim lingered"
+[ -e "$C/hostbin/mytool" ] && pass "orphan: unrelated host tool preserved" || bad "orphan: deleted unrelated host tool"
+[ -e "$C/kali/usr/local/bin/mytool" ] && pass "orphan: unrelated chroot tool preserved" || bad "orphan: deleted unrelated chroot tool"
+[ -e "$C/hostbin/rm12-wifi" ] && pass "orphan: managed shim still present" || bad "orphan: managed shim removed"
+
 echo "---"
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "FAILURES"
 exit $fail

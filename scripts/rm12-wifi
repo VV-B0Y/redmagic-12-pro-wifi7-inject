@@ -276,11 +276,17 @@ cmd_mon() {
     heal_chroot_storage
     echo "[*] Enabling monitor + Hidden STA TX mode on wlan0 @ ${freq} MHz..."
     android_wifi_set disabled
+    # Capture the injector's live operating freq BEFORE unloading it. This tells us whether
+    # this call is a same-freq re-arm (safe to keep the live monitor) or a retune to a
+    # different channel/band. On this stock qca_cld3_fig_v2 an `iw set freq` alone does NOT
+    # retune the PHY across channels/bands: only the con_mode 0->4 cycle does. Skipping that
+    # cycle on a band change left RX dead and TX firmware-dropped on the new band.
+    local cur_freq=$(cat "$FREQ_NODE" 2>/dev/null || echo 0)
     rmmod rm12_mon_inject >/dev/null 2>&1 || true
     local cur_cm=$(cat "$CON_NODE" 2>/dev/null || echo 0)
     local link_info=$(ip link show wlan0 2>/dev/null)
-    if [ "$RM12_FORCE_REINIT" != "1" ] && [ "$cur_cm" = "4" ] && echo "$link_info" | grep -q "radiotap" && echo "$link_info" | grep -q "state UP"; then
-        : # Already UP in monitor mode; skip driver reinit (unless RM12_FORCE_REINIT=1)
+    if [ "$RM12_FORCE_REINIT" != "1" ] && [ "$cur_cm" = "4" ] && [ "$cur_freq" = "$freq" ] && echo "$link_info" | grep -q "radiotap" && echo "$link_info" | grep -q "state UP"; then
+        : # Already UP in monitor mode ON THE SAME FREQ; skip driver reinit (RM12_FORCE_REINIT=1 overrides)
     else
         ip link set wlan0 down >/dev/null 2>&1 || true
         # If stuck DOWN in con_mode=4, cycle 0 -> 4 so qca_cld3_fig_v2 accepts link UP cleanly
