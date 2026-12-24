@@ -1,6 +1,6 @@
 # RedMagic 12 Pro — Pentest Platform Roadmap (RF‑first)
 
-> **Status:** living document · **Created:** 2026-12-09 · **Scope:** the full program. **Phase 1 / current focus = onboard RF** (§§1–6 & §9). The wider vision — peripherals/SDR, USB‑gadget weaponization, the unified cockpit + AI‑agent brain, autonomy, the control‑plane/product, portability & fleet, and research/publishing — lives in **§7 Horizons**. Onboard‑first *by choice*; the horizons are deliberately deferred, not dropped.
+> **Status:** living document · **Created:** 2026-12-09 · **Last reconciled with shipped state:** 2026-12-24. **Scope:** this is a long-range research vision, not a committed release plan — most of it (§5 beyond Wi-Fi, §7 Horizons) is unbuilt and may never be built. **What's actually shipped today:** Wi-Fi monitor + raw injection on the internal radio (`rm12_mon_inject`), plus three prebuilt external USB adapter stacks (`rm12-usbwifi`) — see the [README](../README.md) for what's real. **M1 Wi-Fi sensing/CFR (§6, §9) is deprioritized/shelved**, not current focus — it's parked research code, not active work; don't plan around it. The rest of §6 (M2–M6) and all of §7 are unstarted exploration, kept here as notes-to-self, not promises.
 
 ---
 
@@ -136,9 +136,10 @@ Layered, modular, reuse-first:
 - Fold existing pieces into one `rm12` cockpit: harness menu, device-agnostic Wi‑Fi shim (`nh-modern-wifi-shim`), handshake→crack, managed-mode PMKID, the `guide` coach.
 - **Done when:** one entry point drives scan → capture → crack → teach with no manual hoops, inside the chroot.
 
-### M1 — Wi‑Fi sensing (`rm12_wifi_sense`) ⭐ **FIRST BUILD**
+### M1 — Wi‑Fi sensing (`rm12_wifi_sense`) 🧊 **shelved/deprioritized, not current focus**
 - Drive spectral scan + CSI/CFR off the internal radio; render a spectrum waterfall and a CSI stream; prove non-assoc CFR.
-- **Done when:** live spectral FFT + CSI samples captured from the internal radio, visualized, with a clean restore path. (Design doc next — see §9.)
+- **Status:** userspace `SPECTRAL_SCAN_START` returns `EPERM` (feature-gated off in the stock `qca_cld3_fig_v2` build); the `rm12_wifi_sense` gate-clear LKM and CFR-enable path were prototyped (see §9), but a usable capture/egress pipeline was more effort than this project currently has time for. Parked, not in progress — see the README's "Wi-Fi Sensing Research" note. Revisit only if priorities change; don't block other milestones on it.
+- **Done when (if revived):** live spectral FFT + CSI samples captured from the internal radio, visualized, with a clean restore path.
 
 ### M2 — Cellular DIAG bridge (`rm12_diag`) 🚩 **headline frontier**
 - Build the onboard diag path (USB-FFS mode-switch + local reader, or a QRTR DIAG client → localhost TCP for QCSuper `--tcp`); produce GSMTAP pcap; add IMSI-catcher detection heuristics.

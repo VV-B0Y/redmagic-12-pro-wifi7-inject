@@ -15,3 +15,11 @@ GNU General Public License for more details.
 
 You should have received a copy of the GNU General Public License along
 with this program; if not, see <https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html>.
+
+---
+
+Note: this license covers this project's own code and the third-party kernel driver
+sources built and bundled under `kernel/` and `prebuilt/` (all GPLv2). It does NOT cover
+the firmware blobs under `prebuilt/ext80211/firmware/`, which are redistributed under
+their own upstream (`linux-firmware`) terms. See docs/PREBUILT_PROVENANCE.md for the
+origin and license of every bundled binary.

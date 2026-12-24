@@ -4,8 +4,11 @@ Build a drop-in KernelSU / Magisk module ZIP for RedMagic 12 Pro (SM8975 / Andro
 internal Wi-Fi 7 monitor + TX suite (rfctl + rm12_mon_inject.ko + Kali/Stryker shims +
 external USB adapter bring-up + guided handshake hunt workflow).
 
-Output: releases/rm12_wifi7_rfctl-v1.1.zip
+Output: releases/rm12_wifi7_rfctl-v1.1.zip, plus releases/SHA256SUMS covering every
+.zip/.apk in releases/ — upload SHA256SUMS as its own asset on the GitHub Release so
+installers can verify the zip before loading a kernel module from it.
 """
+import hashlib
 import os
 import zipfile
 
@@ -15,6 +18,7 @@ PREBUILT_EXT80211 = os.path.join(HERE, "prebuilt", "ext80211")
 SCRIPTS_DIR = os.path.join(HERE, "scripts")
 RELEASES_DIR = os.path.join(HERE, "releases")
 OUT_ZIP = os.path.join(RELEASES_DIR, "rm12_wifi7_rfctl-v1.1.zip")
+SHA256SUMS = os.path.join(RELEASES_DIR, "SHA256SUMS")
 
 # External USB adapter driver stacks + firmware, prebuilt for the exact GKI kernel
 # build this repo targets (see README "Tested Environment"). Bundled so rm12-usbwifi
@@ -175,6 +179,35 @@ def main():
     with zipfile.ZipFile(OUT_ZIP, "r") as zf:
         for info in zf.infolist():
             print(f"  {info.filename:<45} {info.file_size:>8} bytes")
+
+    write_sha256sums()
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_sha256sums():
+    """Write releases/SHA256SUMS covering every asset meant to be uploaded to a
+    GitHub Release (the KSU module zip + the RF-tile APK, if present). Upload this
+    file alongside the zip/apk as its own release asset so installers can verify
+    what they downloaded before `insmod`-ing a kernel module into their phone."""
+    assets = sorted(
+        fn for fn in os.listdir(RELEASES_DIR)
+        if fn.endswith((".zip", ".apk")) and os.path.isfile(os.path.join(RELEASES_DIR, fn))
+    )
+    if not assets:
+        return
+    lines = [f"{sha256_of(os.path.join(RELEASES_DIR, fn))}  {fn}" for fn in assets]
+    with open(SHA256SUMS, "w", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"[OK] Wrote {SHA256SUMS}")
+    for line in lines:
+        print(f"  {line}")
 
 
 if __name__ == "__main__":
