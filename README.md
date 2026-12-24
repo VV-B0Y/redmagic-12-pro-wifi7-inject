@@ -2,11 +2,36 @@
 
 2-way over-the-air dual-band (**2.4 GHz & 5 GHz**, with 6 GHz `5925–7125 MHz @ 320 MHz` FCC regdom confirmed on hardware) monitor mode + raw 802.11 packet injection on the **RedMagic 12 Pro (`NX819J` / `SM8975` / `kaanapali`, Android 17, GKI `6.18.21-android17-5`)** with a **locked bootloader + KernelSU LKM temp root**, without replacing or flashing the stock 21 MB `qca_cld3_fig_v2.ko` driver.
 
-> **Authorized use only.** This builds monitor-mode, raw-injection, deauth, and handshake-capture/crack tooling. Use it only on your own hardware and networks, or networks you have explicit written authorization to test. This is solo research software, validated against one exact kernel build on one device (see "Quick Install" below) — it is not a supported product, and no warranty or support is implied. See [SECURITY.md](SECURITY.md).
+> **Authorized use only.** This builds monitor-mode, raw-injection, deauth, and handshake-capture/crack tooling. Use it only on your own hardware and networks, or networks you have explicit written authorization to test. This is solo research software, validated against one exact kernel build on one device (see "Tested Environment" below) — it is not a supported product, and no warranty or support is implied. See [SECURITY.md](SECURITY.md).
 
-> **Full end-to-end build & research log:** See [BUILD_AND_RESEARCH_LOG.md](BUILD_AND_RESEARCH_LOG.md) for the complete chain from **Shizuku → Shark-en → KernelSU** through GKI `6.18.21` prep, `rm12_mon_inject.ko` kernel engineering, chroot `nsenter` Wi-Fi control, and all tools/sources used.
->
-> **Where the bundled third-party `.ko`/firmware come from:** See [docs/PREBUILT_PROVENANCE.md](docs/PREBUILT_PROVENANCE.md) for the source, license, and build notes for every binary under `prebuilt/`.
+## Tested Environment
+
+Everything prebuilt in this repo's releases targets **this exact configuration**. A
+different kernel build string means the prebuilt `.ko` files won't load — see
+[docs/INSTALL.md](docs/INSTALL.md) for how to check and what to do if yours differs.
+
+| | |
+|---|---|
+| **Device** | RedMagic 12 Pro, `NX819J` / `NX819J_A` (Qualcomm `SM8975` / `kaanapali`) |
+| **OS** | Android 17 (`RedMagicOS12.0.11_GB`), locked bootloader (`ro.boot.flash.locked=1`, `verifiedbootstate=green`) |
+| **Kernel** | GKI `6.18.21-android17-5-gedb80646c73d-ab16663371-4k` (ARM64, KCFI enabled) — check with `uname -r` |
+| **Stock Wi-Fi driver** | `/vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko`, `v5.2.1.173O` (untouched, never replaced) |
+| **Root** | KernelSU LKM temp-root (RAM-only), via Shizuku → Shark-en → KernelSU — see [docs/BUILD_AND_RESEARCH_LOG.md](docs/BUILD_AND_RESEARCH_LOG.md) |
+
+## Documentation Map
+
+This README is the overview. Everything else lives in [`docs/`](docs/):
+
+| Doc | What it's for |
+|---|---|
+| [docs/INSTALL.md](docs/INSTALL.md) | **Start here to install.** Repeatable step-by-step setup, verification, troubleshooting, and uninstall for this exact device/kernel. |
+| [docs/EXTERNAL_ADAPTERS.md](docs/EXTERNAL_ADAPTERS.md) | External USB Wi-Fi adapter bring-up, staging, and the GKI build gotchas behind them. |
+| [docs/PREBUILT_PROVENANCE.md](docs/PREBUILT_PROVENANCE.md) | Where every bundled `.ko`/firmware binary actually comes from, and its license. |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | The research vision beyond what's shipped — read this as notes-to-self, not a release plan. |
+| [docs/RELEASING.md](docs/RELEASING.md) | How a release gets cut (for whoever cuts the next one, including future-me). |
+| [docs/BUILD_AND_RESEARCH_LOG.md](docs/BUILD_AND_RESEARCH_LOG.md) | The full end-to-end history of how this was built, for deep background only. |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each release, in-repo. |
+| [SECURITY.md](SECURITY.md) | Authorized-use statement, supported-state notes, how to report a real bug. |
 
 ## Highlights
 
@@ -81,29 +106,59 @@ redmagic-12-pro-wifi7-inject/
 │   ├── airmon-ng                  # Chroot shim recognizing qca_cld3_fig_v2 + rm12_mon_inject
 │   └── hcxdumptool                # Chroot shim protecting internal wlan0 from down/up -EINVAL wedges
 ├── docs/
+│   ├── INSTALL.md                 # Repeatable install/verify/uninstall guide — start here
 │   ├── EXTERNAL_ADAPTERS.md       # External USB Wi-Fi adapter bring-up, staging & gotchas
-│   └── ROADMAP.md                 # RF-first program roadmap + sensing research status
-├── releases/
-│   ├── rm12_wifi7_rfctl-v1.1.zip  # Drop-in KernelSU / Magisk module (recommended!)
-│   └── rm12-rf-tile-v1.0.apk      # RM12 RF Quick-Settings Tile & Control App APK
-├── build_ksu_module.py            # Rebuilds the drop-in KernelSU module ZIP
+│   ├── PREBUILT_PROVENANCE.md     # Source + license for every binary under prebuilt/
+│   ├── RELEASING.md               # How a release gets cut
+│   ├── ROADMAP.md                 # RF-first research vision + sensing status (not a release plan)
+│   └── BUILD_AND_RESEARCH_LOG.md  # Full end-to-end build history (deep background only)
+├── releases/                      # Build output only — gitignored, not committed. Published as
+│                                  #   GitHub Release assets by docs/RELEASING.md's process; a local
+│                                  #   build of build_ksu_module.py lands here too.
+├── CHANGELOG.md                   # What changed in each release
+├── SECURITY.md                    # Authorized-use statement + how to report a real bug
+├── build_ksu_module.py            # Builds the drop-in KernelSU module ZIP + releases/SHA256SUMS
 └── install_rm12_adb.py            # Alternative 1-command ADB installer
 ```
 
 ## Quick Install
 
-> **Compatibility:** every `.ko` in this release (`rm12_mon_inject.ko` + the external adapter stacks) is prebuilt for the exact kernel build in "Tested Environment" above (`uname -r` = `6.18.21-android17-5-gedb80646c73d-ab16663371-4k`) and the stock `qca_cld3_fig_v2 v5.2.1.173O` driver. Check your own `uname -r` first. A mismatch fails safely — `insmod` refuses to load a `.ko` built for a different kernel (vermagic check) rather than doing anything risky — but it won't work until you rebuild the relevant module(s) against your own kernel with the scripts in `kernel/`.
+> **Compatibility:** every `.ko` in this release (`rm12_mon_inject.ko` + the external adapter stacks) is prebuilt for the exact kernel build in "Tested Environment" above. Check your own `uname -r` first. A mismatch fails safely — `insmod` refuses to load a `.ko` built for a different kernel (vermagic check) rather than doing anything risky — but it won't work until you rebuild the relevant module(s) against your own kernel with the scripts in `kernel/`.
+>
+> This is the short version. **For the full repeatable walkthrough — including verification, troubleshooting, and uninstall — see [docs/INSTALL.md](docs/INSTALL.md).**
 
 ### Option A: Drop-In KernelSU Module + Quick-Settings Tile (Recommended)
-1. Download [`rm12_wifi7_rfctl-v1.1.zip`](https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/download/v1.1/rm12_wifi7_rfctl-v1.1.zip) (and optionally [`rm12-rf-tile-v1.0.apk`](releases/rm12-rf-tile-v1.0.apk)) from [Releases](../../releases). Each release also publishes a `SHA256SUMS` file — verify the zip against it before installing a kernel module from the internet.
+1. From [Releases](../../releases), download the latest `rm12_wifi7_rfctl-*.zip`, its `SHA256SUMS`, and optionally the `rm12-rf-tile-*.apk` (all three are release assets, not files in this repo). Verify the zip before installing a kernel module from the internet: `sha256sum -c SHA256SUMS --ignore-missing`.
 2. Install the ZIP in **KernelSU Manager → Modules → Install** (no reboot required — safe for locked-bootloader temp root).
-3. Install `rm12-rf-tile-v1.0.apk`, grant root once in KernelSU Manager, and add the **RM12 RF** tile to your Quick-Settings shade.
+3. Install the `rm12-rf-tile` APK, grant root once in KernelSU Manager, and add the **RM12 RF** tile to your Quick-Settings shade.
 4. After any reboot + Shark-en temp root, run `rm12-init` (or tap **Post-Reboot Init** in the `RM12 RF` app).
 
 ### Option B: 1-Command ADB Installer
 ```bash
 python install_rm12_adb.py
 ```
+
+## Which tool do I run?
+
+There are several entry points because each specializes a different workflow, not because
+they're redundant — this is the actual hierarchy:
+
+- **`rfctl`** (alias `rm12`) — the interactive menu. If you're not sure what to run, run
+  this. It wraps everything below.
+- **`rm12-wifi`** — the engine underneath `rfctl`: channel scan/rank/tune/hop, mode
+  switches (`mon`/`managed`/`reset`), the safety/health checks, OTA blocking. Scriptable
+  directly if you don't want the menu.
+- **`rm12-wifite`** — specializes `rm12-wifi` into a guided handshake-hunt flow (scan →
+  ranked targets → pick → deauth → capture → crack). `rfctl`'s `[a]` option is this.
+- **`rm12-auto`** — the same hunt flow as `rm12-wifite`, but non-interactive/JSON, for
+  scripted or scheduled runs instead of a human picking targets.
+- **`rm12-usbwifi`** — bring-up/teardown for the external USB adapters (MT7612U / AR9271 /
+  RTL8812AU). Separate from the above because it manages a second radio, not the internal one.
+- **`rm12-init`** / **`rm12-watchdog`** — bootstrap-after-reboot and the idle auto-restore
+  daemon. You normally don't call these directly; `rm12-init` runs on temp-root grant and
+  the KSU module wires it up.
+
+The CLI reference below lists the commands you'll actually type day to day.
 
 ## CLI Quick Reference
 ```sh

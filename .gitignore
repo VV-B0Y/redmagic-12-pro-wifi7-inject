@@ -16,6 +16,7 @@ PHONE_SECURITY_ASSESSMENT.md
 XDA_POST.txt
 kernel/scratch/
 releases/*.zip
+releases/*.apk
 releases/SHA256SUMS
 
 # Local agent/tool config and planning scaffolding — never published, never committed.
