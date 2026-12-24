@@ -79,7 +79,7 @@ redmagic-12-pro-wifi7-inject/
 │   ├── EXTERNAL_ADAPTERS.md       # External USB Wi-Fi adapter bring-up, staging & gotchas
 │   └── ROADMAP.md                 # RF-first program roadmap + sensing research status
 ├── releases/
-│   ├── rm12_wifi7_rfctl-v1.0.zip  # Drop-in KernelSU / Magisk module (recommended!)
+│   ├── rm12_wifi7_rfctl-v1.1.zip  # Drop-in KernelSU / Magisk module (recommended!)
 │   └── rm12-rf-tile-v1.0.apk      # RM12 RF Quick-Settings Tile & Control App APK
 ├── build_ksu_module.py            # Rebuilds the drop-in KernelSU module ZIP
 └── install_rm12_adb.py            # Alternative 1-command ADB installer
@@ -88,7 +88,7 @@ redmagic-12-pro-wifi7-inject/
 ## Quick Install
 
 ### Option A: Drop-In KernelSU Module + Quick-Settings Tile (Recommended)
-1. Download [`rm12_wifi7_rfctl-v1.0.zip`](releases/rm12_wifi7_rfctl-v1.0.zip) (and optionally [`rm12-rf-tile-v1.0.apk`](releases/rm12-rf-tile-v1.0.apk)) from [Releases](../../releases).
+1. Download [`rm12_wifi7_rfctl-v1.1.zip`](releases/rm12_wifi7_rfctl-v1.1.zip) (and optionally [`rm12-rf-tile-v1.0.apk`](releases/rm12-rf-tile-v1.0.apk)) from [Releases](../../releases).
 2. Install the ZIP in **KernelSU Manager → Modules → Install** (no reboot required — safe for locked-bootloader temp root).
 3. Install `rm12-rf-tile-v1.0.apk`, grant root once in KernelSU Manager, and add the **RM12 RF** tile to your Quick-Settings shade.
 4. After any reboot + Shark-en temp root, run `rm12-init` (or tap **Post-Reboot Init** in the `RM12 RF` app).

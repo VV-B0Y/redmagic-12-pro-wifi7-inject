@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 Build a drop-in KernelSU / Magisk module ZIP for RedMagic 12 Pro (SM8975 / Android 17)
-internal Wi-Fi 7 monitor + TX suite (rfctl + rm12_mon_inject.ko + Kali/Stryker shims).
+internal Wi-Fi 7 monitor + TX suite (rfctl + rm12_mon_inject.ko + Kali/Stryker shims +
+external USB adapter bring-up + guided handshake hunt workflow).
 
-Output: releases/rm12_wifi7_rfctl-v1.0.zip
+Output: releases/rm12_wifi7_rfctl-v1.1.zip
 """
 import os
 import zipfile
@@ -12,14 +13,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PREBUILT_KO = os.path.join(HERE, "prebuilt", "rm12_mon_inject.ko")
 SCRIPTS_DIR = os.path.join(HERE, "scripts")
 RELEASES_DIR = os.path.join(HERE, "releases")
-OUT_ZIP = os.path.join(RELEASES_DIR, "rm12_wifi7_rfctl-v1.0.zip")
+OUT_ZIP = os.path.join(RELEASES_DIR, "rm12_wifi7_rfctl-v1.1.zip")
 
 MODULE_PROP = """id=rm12_wifi7_rfctl
 name=RedMagic 12 Pro Wi-Fi 7 Monitor+TX Suite (rfctl)
-version=v1.0
-versionCode=100
+version=v1.1
+versionCode=110
 author=VV-B0Y
-description=Companion LKM (rm12_mon_inject.ko) for stock qca_cld3_fig_v2 + rfctl/rm12-wifi playbooks + Kali/Stryker shims (locked-BL temp-root safe, RAM-only).
+description=Companion LKM (rm12_mon_inject.ko) for stock qca_cld3_fig_v2 + rfctl/rm12-wifi/rm12-wifite playbooks + Kali/Stryker shims + external USB adapter (MT7612U/AR9271/RTL8812AU) bring-up (locked-BL temp-root safe, RAM-only).
 """
 
 UPDATE_BINARY = """#!/sbin/sh
@@ -40,7 +41,7 @@ UPDATER_SCRIPT = "#MAGISK\n"
 CUSTOMIZE_SH = r"""#!/system/bin/sh
 ui_print "================================================"
 ui_print "  RedMagic 12 Pro Wi-Fi 7 Monitor+TX Suite"
-ui_print "  rfctl v1.0 (RAM-only companion LKM)"
+ui_print "  rfctl v1.1 (RAM-only companion LKM)"
 ui_print "================================================"
 ui_print "- Kernel: $(uname -r)"
 ui_print "- Installing companion LKM + rfctl + chroot shims..."
@@ -74,17 +75,24 @@ echo ""
 
 UNINSTALL_SH = r"""#!/system/bin/sh
 rmmod rm12_mon_inject >/dev/null 2>&1 || true
-rm -f /data/adb/ksu/bin/rfctl /data/adb/ksu/bin/rm12 /data/adb/ksu/bin/rm12-wifi /data/adb/ksu/bin/mon-on /data/adb/ksu/bin/mon-off
+rm -f /data/adb/ksu/bin/rfctl /data/adb/ksu/bin/rm12 /data/adb/ksu/bin/rm12-wifi \
+      /data/adb/ksu/bin/rm12-wifite /data/adb/ksu/bin/rm12-auto /data/adb/ksu/bin/rm12-usbwifi \
+      /data/adb/ksu/bin/mon-on /data/adb/ksu/bin/mon-off /data/adb/ksu/bin/rm12-init \
+      /data/adb/ksu/bin/rm12-watchdog /data/adb/ksu/bin/rm12-stryker-prefs /data/adb/ksu/bin/rf-triage
 rm -f /data/local/nhsystem/rm12_mon_inject.ko /dev/.rm12_syms.cache
 for root in /data/local/nhsystem/kali-arm64 /data/local/stryker/release; do
     [ -d "$root/usr/local/bin" ] || continue
     rm -f "$root/usr/local/bin/rfctl" "$root/usr/local/bin/rm12" "$root/usr/local/bin/rm12-wifi" \
-          "$root/usr/local/bin/mon-on" "$root/usr/local/bin/mon-off"
+          "$root/usr/local/bin/rm12-wifite" "$root/usr/local/bin/rm12-auto" "$root/usr/local/bin/rm12-usbwifi" \
+          "$root/usr/local/bin/mon-on" "$root/usr/local/bin/mon-off" "$root/usr/local/bin/rm12-init" \
+          "$root/usr/local/bin/rm12-watchdog" "$root/usr/local/bin/rm12-stryker-restore-watch" \
+          "$root/usr/local/bin/.rm12-manifest"
     rm -f "$root/lib/modules/rm12_mon_inject.ko" "$root/usr/lib/modules/rm12_mon_inject.ko"
 done
+rm -f /data/adb/ksu/bin/.rm12-manifest
 """
 
-PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "rm12-mon-watchdog", "rm12-watchdog", "rm12-init", "rm12-stryker-restore-watch", "rm12-stryker-prefs"]
+PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "rm12-wifite", "rm12-auto", "rm12-usbwifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "rm12-mon-watchdog", "rm12-watchdog", "rm12-init", "rm12-stryker-restore-watch", "rm12-stryker-prefs", "rf-triage"]
 
 
 def add_text(zf, arcname, text, mode=0o755):
