@@ -17,7 +17,7 @@ mkdir -p "$NHSYSTEM" "$HOSTBIN"
 # to delete shims a PRIOR install left behind after a rename/retirement, WITHOUT touching
 # the user's own unrelated tools in the same dir.
 HOST_MANAGED="rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs rm12-usbwifi rf-triage rm12"
-CHROOT_MANAGED="rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool rm12-watchdog rm12-init rm12-stryker-restore-watch rm12"
+CHROOT_MANAGED="rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool airodump-ng aireplay-ng rm12-watchdog rm12-init rm12-stryker-restore-watch rm12"
 
 # Remove only our own stale shims (renamed/retired names) via a per-dir manifest dotfile.
 # Never deletes a name we still manage, and never a name we never installed, so other tools
@@ -103,7 +103,7 @@ sync_chroot() {
         ln "$NHSYSTEM/qca_cld3_fig_v2.stock.ko" "$moddir/qca_cld3_fig_v2.stock.ko" 2>/dev/null || \
             cp -f "$NHSYSTEM/qca_cld3_fig_v2.stock.ko" "$moddir/qca_cld3_fig_v2.stock.ko"
     fi
-    for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool; do
+    for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool airodump-ng aireplay-ng; do
         [ -f "$PAYLOAD/$f" ] || continue
         rm -f "$root/usr/local/bin/$f"
         cp -f "$PAYLOAD/$f" "$root/usr/local/bin/$f"

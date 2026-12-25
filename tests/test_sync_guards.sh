@@ -9,7 +9,7 @@ pass(){ echo "PASS: $1"; }
 bad(){ echo "FAIL: $1"; fail=1; }
 
 PAY="$(mktemp -d)"
-for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool \
+for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool airodump-ng aireplay-ng \
          rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-restore-watch; do
     printf '#!/bin/sh\necho stub %s\n' "$f" > "$PAY/$f"
 done

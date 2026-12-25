@@ -5,6 +5,33 @@ Human-readable summary of each release. The authoritative, longer-form notes liv
 file is the quick in-repo index. See [docs/RELEASING.md](docs/RELEASING.md) for how a
 release gets cut.
 
+## [v1.1.2] — 2026-12-25
+
+Fixes stock Kali `wifite` (not `rm12-wifite`, this project's own NetHunter/Stryker shim
+layer around it) failing to capture on internal `wlan0`, found by watching a live wifite
+run and tracing the near-empty capture to its root cause instead of guessing:
+
+- `airodump-ng`/`aireplay-ng` always probe monitor mode via `SIOCSIWMODE` on start. This
+  driver (`qca_cld3_fig_v2`) has no real wireless-extensions monitor-mode support —
+  `con_mode=4` is this project's own out-of-band hack — so that ioctl always fails and the
+  tools refuse to run outright unless given `--ignore-negative-one`, which every one of
+  this project's own capture flows (`rm12-wifi`) already passes. Stock `wifite` has no idea
+  this driver needs it. New `airodump-ng`/`aireplay-ng` shims (alongside the existing `iw`/
+  `airmon-ng`/`hcxdumptool` ones) auto-inject the flag when a caller doesn't pass it.
+- Both tools also bounce `wlan0` down/up on exit, and as part of that cleanup often run
+  `iw dev wlan0 set type managed` — which this project's own `iw` shim honors by fully
+  reverting `con_mode` back to 0. A multi-phase tool like wifite (scan → PMKID → handshake
+  capture, each its own `airodump-ng`/`aireplay-ng` call) can have an early phase silently
+  break the radio for every phase after it, even though the session "started" cleanly. The
+  new shims check both `con_mode` and interface operstate before every call and force a
+  fresh reinit when either looks wrong, not just the narrower "still con_mode=4 but wedged"
+  case the existing `airmon-ng` shim already handled.
+- Verified end-to-end on-device: a clean passive scan captured real APs with zero ioctl
+  errors, and a targeted capture + deauth against a real AP produced a genuine, complete,
+  `aircrack-ng`-verified 4-way handshake — through the exact raw `airodump-ng`/`aireplay-ng`
+  call pattern stock wifite uses, with no flags added by the caller.
+- No other behavior changes. Same kernel/driver compatibility target as v1.1.1.
+
 ## [v1.1.1] — 2026-12-24
 
 Bugfix patch, found by actually running a clean uninstall → reinstall cycle on the real
@@ -43,6 +70,7 @@ Includes in-kernel live frequency tracking, tunable `tx_max_fps`, post-OTA `self
 safety check, `nsenter` chroot Android Wi-Fi control, stale-FUSE auto-heal, and `rfctl`
 interactive playbooks.
 
+[v1.1.2]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.2
 [v1.1.1]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.1
 [v1.1]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1
 [v1.0]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.0

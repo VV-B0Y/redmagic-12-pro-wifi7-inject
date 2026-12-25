@@ -1,0 +1,75 @@
+#!/bin/sh
+# RM12-safe airodump-ng shim. Two independent problems on stock qca_cld3_fig_v2,
+# both silent (non-zero exit only visible in logs, not to the calling tool):
+#
+# 1. airodump-ng always probes/sets monitor mode via SIOCSIWMODE on start. This
+#    driver has no real wireless-extensions monitor-mode support (con_mode=4 is
+#    our own out-of-band hack), so that ioctl always fails with "Operation not
+#    supported" and airodump-ng refuses to run at all -- unless given
+#    --ignore-negative-one, which every one of our own working capture flows
+#    (rm12-wifi) already passes. A tool that doesn't know this driver needs it
+#    (stock wifite) never passes it, so every call it makes fails outright.
+#    Inject it here when missing.
+#
+# 2. airodump-ng also bounces wlan0 down/up on exit, which on its own just
+#    leaves RX dead (operstate "down") until con_mode is cycled fresh (0->4).
+#    Worse: as part of that cleanup it often also runs `iw dev wlan0 set type
+#    managed`, which our OWN iw shim honors by running a full `rm12-wifi
+#    managed` -- reverting con_mode all the way back to 0. Either way, the next
+#    phase of a multi-phase tool like wifite (scan -> PMKID -> handshake
+#    capture, each its own airodump-ng/aireplay-ng call) starts from a radio an
+#    earlier phase silently broke, even though the session "started" cleanly.
+#    Check BOTH con_mode and operstate, not just one, and self-heal before
+#    every call.
+
+REAL=""
+for p in /usr/sbin/airodump-ng /usr/bin/airodump-ng /sbin/airodump-ng; do
+    if [ -x "$p" ] && [ "$p" != "$0" ]; then REAL="$p"; break; fi
+done
+[ -z "$REAL" ] && { echo "airodump-ng: real binary not found" >&2; exit 127; }
+
+freq_to_ch() {
+    f="$1"
+    [ -z "$f" ] && return 0
+    if [ "$f" -ge 2412 ] 2>/dev/null && [ "$f" -le 2472 ] 2>/dev/null; then
+        echo $(( (f - 2407) / 5 ))
+    elif [ "$f" = "2484" ]; then
+        echo 14
+    elif [ "$f" -ge 5180 ] 2>/dev/null; then
+        echo $(( (f - 5000) / 5 ))
+    fi
+}
+
+TARGETS_WLAN0=0
+HAS_FLAG=0
+CHAN=""
+PREV=""
+for arg in "$@"; do
+    case "$PREV" in
+        -c|--channel) CHAN="$arg"; PREV=""; continue ;;
+    esac
+    case "$arg" in
+        wlan0) TARGETS_WLAN0=1 ;;
+        --ignore-negative-one) HAS_FLAG=1 ;;
+        -c|--channel) PREV="$arg" ;;
+    esac
+done
+
+if [ "$TARGETS_WLAN0" -eq 1 ] && [ -e /sys/module/qca_cld3_fig_v2/parameters/con_mode ]; then
+    cm="$(cat /sys/module/qca_cld3_fig_v2/parameters/con_mode 2>/dev/null || echo 0)"
+    state="$(cat /sys/class/net/wlan0/operstate 2>/dev/null || echo unknown)"
+    if [ "$cm" != "4" ] || [ "$state" != "up" ]; then
+        if [ -z "$CHAN" ] && [ -r /sys/module/rm12_mon_inject/parameters/tx_freq ]; then
+            curf="$(cat /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null)"
+            CHAN="$(freq_to_ch "$curf")"
+        fi
+        echo "[rm12] wlan0 RX looked wedged (operstate=$state) -- forcing a fresh reinit before airodump-ng" >&2
+        /usr/local/bin/rm12-wifi mon "${CHAN:-6}" >/dev/null 2>&1
+    fi
+    if [ "$HAS_FLAG" -eq 0 ]; then
+        echo "[rm12] adding --ignore-negative-one (required on this driver, caller didn't pass it)" >&2
+        exec "$REAL" --ignore-negative-one "$@"
+    fi
+fi
+
+exec "$REAL" "$@"

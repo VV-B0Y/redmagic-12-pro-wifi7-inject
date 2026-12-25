@@ -1,0 +1,53 @@
+#!/bin/sh
+# RM12-safe aireplay-ng shim: same two fixes as the airodump-ng shim (see its
+# comment) -- auto-inject --ignore-negative-one (required on this driver, since
+# aireplay-ng also probes monitor mode via an ioctl this driver doesn't support)
+# and self-heal a wedged wlan0 before each call, since wifite's deauth phase can
+# wedge RX just as its scan/PMKID phases can.
+
+REAL=""
+for p in /usr/sbin/aireplay-ng /usr/bin/aireplay-ng /sbin/aireplay-ng; do
+    if [ -x "$p" ] && [ "$p" != "$0" ]; then REAL="$p"; break; fi
+done
+[ -z "$REAL" ] && { echo "aireplay-ng: real binary not found" >&2; exit 127; }
+
+freq_to_ch() {
+    f="$1"
+    [ -z "$f" ] && return 0
+    if [ "$f" -ge 2412 ] 2>/dev/null && [ "$f" -le 2472 ] 2>/dev/null; then
+        echo $(( (f - 2407) / 5 ))
+    elif [ "$f" = "2484" ]; then
+        echo 14
+    elif [ "$f" -ge 5180 ] 2>/dev/null; then
+        echo $(( (f - 5000) / 5 ))
+    fi
+}
+
+TARGETS_WLAN0=0
+HAS_FLAG=0
+for arg in "$@"; do
+    case "$arg" in
+        wlan0) TARGETS_WLAN0=1 ;;
+        --ignore-negative-one) HAS_FLAG=1 ;;
+    esac
+done
+
+if [ "$TARGETS_WLAN0" -eq 1 ] && [ -e /sys/module/qca_cld3_fig_v2/parameters/con_mode ]; then
+    cm="$(cat /sys/module/qca_cld3_fig_v2/parameters/con_mode 2>/dev/null || echo 0)"
+    state="$(cat /sys/class/net/wlan0/operstate 2>/dev/null || echo unknown)"
+    if [ "$cm" != "4" ] || [ "$state" != "up" ]; then
+        CHAN=""
+        if [ -r /sys/module/rm12_mon_inject/parameters/tx_freq ]; then
+            curf="$(cat /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null)"
+            CHAN="$(freq_to_ch "$curf")"
+        fi
+        echo "[rm12] wlan0 RX looked wedged (operstate=$state) -- forcing a fresh reinit before aireplay-ng" >&2
+        /usr/local/bin/rm12-wifi mon "${CHAN:-6}" >/dev/null 2>&1
+    fi
+    if [ "$HAS_FLAG" -eq 0 ]; then
+        echo "[rm12] adding --ignore-negative-one (required on this driver, caller didn't pass it)" >&2
+        exec "$REAL" --ignore-negative-one "$@"
+    fi
+fi
+
+exec "$REAL" "$@"
