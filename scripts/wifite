@@ -1,0 +1,25 @@
+#!/bin/sh
+# RM12-safe wifite launcher. Stock wifite's default --wpadt (wait between
+# deauths, including the first one after the capture starts) is 15s. That's
+# normally enough slack for this driver's RX self-heal reinit (usually 3-7s),
+# but that reinit occasionally runs much longer under repeated rapid cycling
+# (observed up to ~45s this session) -- and wifite's capture only has from
+# when airodump-ng actually starts producing data to when the first deauth
+# timer fires to be genuinely ready. Bump the default here so a slow reinit
+# doesn't routinely cost a wasted attack round; a caller who passes their own
+# --wpadt/-wpadt is left alone.
+REAL_PY="/opt/wifite-2.8.1/wifite.py"
+
+HAS_WPADT=0
+for arg in "$@"; do
+    case "$arg" in
+        --wpadt|-wpadt) HAS_WPADT=1 ;;
+    esac
+done
+
+if [ "$HAS_WPADT" -eq 0 ]; then
+    echo "[rm12] no --wpadt given; defaulting to 25s (stock default 15s may be too tight for this driver's occasional slow RX reinit)" >&2
+    exec python3 "$REAL_PY" --wpadt 25 "$@"
+fi
+
+exec python3 "$REAL_PY" "$@"

@@ -48,6 +48,23 @@ run_iw() {
     fi
 }
 
+# `ip link set wlan0 up` only requests the bring-up; the kernel/firmware can take
+# a moment to actually settle operstate to "up" on this driver. Printing [OK] right
+# after the request, without waiting for that, let a command issued immediately
+# after (another rm12-wifi call, or a capture tool) run against an interface that
+# looked up but wasn't RX-ready yet -- the airodump-ng/aireplay-ng shims' own
+# wedge self-heal would then fire on that very next call. Poll briefly instead.
+wait_for_operstate() {
+    local want="$1" tries="${2:-20}"
+    local i=0
+    while [ "$i" -lt "$tries" ]; do
+        [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = "$want" ] && return 0
+        sleep 0.2
+        i=$((i + 1))
+    done
+    return 1
+}
+
 # Android keeps spawning two extra virtual interfaces on the ONE physical Wi-Fi
 # radio: p2p0 (Wi-Fi Direct) and wifi-aware0 (Wi-Fi Aware / NAN). Neither can run
 # a normal station scan, yet both enumerate ahead of wlan0 and compete for the
@@ -300,6 +317,11 @@ cmd_mon() {
     ip link set wlan0 up >/dev/null 2>&1 || true
     run_iw dev wlan0 set freq "$freq" >/dev/null 2>&1 || true
     if load_companion "$freq"; then
+        # operstate only actually settles to "up" once the hidden STA vdev has
+        # associated, which load_companion just triggered -- check it here, not
+        # before load_companion (checking earlier just burns the whole poll
+        # budget waiting on something that can't be up yet).
+        wait_for_operstate up || echo "[*] wlan0 not reporting operstate=up yet after $((20 * 200))ms, proceeding anyway" >&2
         # apply injection rate cap (optional 2nd arg overrides default)
         local fps="${2:-$TX_MAX_FPS_DEFAULT}"
         if [ -w "$TXFPS_NODE" ] && [ "$fps" -ge 1 ] 2>/dev/null && [ "$fps" -le 1000 ] 2>/dev/null; then

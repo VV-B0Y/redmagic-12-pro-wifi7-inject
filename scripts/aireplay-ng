@@ -36,13 +36,26 @@ if [ "$TARGETS_WLAN0" -eq 1 ] && [ -e /sys/module/qca_cld3_fig_v2/parameters/con
     cm="$(cat /sys/module/qca_cld3_fig_v2/parameters/con_mode 2>/dev/null || echo 0)"
     state="$(cat /sys/class/net/wlan0/operstate 2>/dev/null || echo unknown)"
     if [ "$cm" != "4" ] || [ "$state" != "up" ]; then
-        CHAN=""
-        if [ -r /sys/module/rm12_mon_inject/parameters/tx_freq ]; then
-            curf="$(cat /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null)"
-            CHAN="$(freq_to_ch "$curf")"
+        # rm12-wifi mon does a full ip-link-down / con_mode-cycle / ip-link-up
+        # dance. If airodump-ng is already capturing on wlan0 (the normal
+        # wifite-style pattern: capture running while deauth bursts are sent
+        # against it), that reinit yanks the interface out from under it and
+        # the capture comes back empty. A wedge aireplay-ng hits mid-capture
+        # almost never needs the full dance anyway (it's already in monitor
+        # mode, just transiently not RX-ready) -- so skip the reinit here and
+        # let this one aireplay-ng call fail/retry on its own rather than
+        # destroy the capture that matters more.
+        if pgrep -f 'airodump-ng.*wlan0' >/dev/null 2>&1; then
+            echo "[rm12] wlan0 looks wedged (operstate=$state) but airodump-ng is capturing on wlan0 -- skipping reinit to avoid corrupting its capture" >&2
+        else
+            CHAN=""
+            if [ -r /sys/module/rm12_mon_inject/parameters/tx_freq ]; then
+                curf="$(cat /sys/module/rm12_mon_inject/parameters/tx_freq 2>/dev/null)"
+                CHAN="$(freq_to_ch "$curf")"
+            fi
+            echo "[rm12] wlan0 RX looked wedged (operstate=$state) -- forcing a fresh reinit before aireplay-ng" >&2
+            /usr/local/bin/rm12-wifi mon "${CHAN:-6}" >/dev/null 2>&1
         fi
-        echo "[rm12] wlan0 RX looked wedged (operstate=$state) -- forcing a fresh reinit before aireplay-ng" >&2
-        /usr/local/bin/rm12-wifi mon "${CHAN:-6}" >/dev/null 2>&1
     fi
     if [ "$HAS_FLAG" -eq 0 ]; then
         echo "[rm12] adding --ignore-negative-one (required on this driver, caller didn't pass it)" >&2

@@ -5,6 +5,36 @@ Human-readable summary of each release. The authoritative, longer-form notes liv
 file is the quick in-repo index. See [docs/RELEASING.md](docs/RELEASING.md) for how a
 release gets cut.
 
+## [v1.1.3] — 2026-12-25
+
+Hardens stock wifite support further, found by a real dual-band stress test
+(repeated capture+deauth cycles against two of the user's own authorized APs,
+one on each band) rather than a single clean run:
+
+- `aireplay-ng`'s wedge self-heal (added in v1.1.2) could itself corrupt a
+  concurrently running `airodump-ng` capture: wifite runs capture and deauth
+  in parallel, and the self-heal's full radio reinit (needed when this driver's
+  RX genuinely wedges) yanks the interface out from under a capture that's
+  already in flight. The shim now checks for a live `airodump-ng` on `wlan0`
+  first and skips the reinit in that case, letting the one `aireplay-ng` call
+  fail/retry on its own instead of destroying the capture that matters more.
+- `rm12-wifi mon` checked `operstate` for "up" before the companion's hidden
+  STA vdev had actually associated, so the check could never succeed at that
+  point and wasted its whole poll budget doing nothing. Moved the check to
+  after the companion load, where it now resolves immediately as designed.
+- New `wifite` shim: stock wifite's default wait before (and between) deauths
+  is 15s, normally enough slack for this driver's RX reinit (usually 3-7s) but
+  not always (observed up to ~45s under heavy back-to-back cycling this
+  session). Defaults `--wpadt` to 25s when the caller doesn't set their own,
+  so a slow reinit doesn't routinely cost a wasted attack round. A caller's
+  own `--wpadt`/`-wpadt` is left untouched.
+- `mon-off` (the `iw dev wlan0 set type managed` handler) now skips a full
+  radio teardown when another `airodump-ng`/`aireplay-ng`/`hcxdumptool` is
+  still using `wlan0` -- a real latent risk even though it turned out not to
+  be this session's main cause (that tool's own exit-cleanup bypasses `iw`
+  entirely via direct ioctls, invisible to any shell-level shim).
+- No other behavior changes. Same kernel/driver compatibility target as v1.1.2.
+
 ## [v1.1.2] — 2026-12-25
 
 Fixes stock Kali `wifite` (not `rm12-wifite`, this project's own NetHunter/Stryker shim
@@ -70,6 +100,7 @@ Includes in-kernel live frequency tracking, tunable `tx_max_fps`, post-OTA `self
 safety check, `nsenter` chroot Android Wi-Fi control, stale-FUSE auto-heal, and `rfctl`
 interactive playbooks.
 
+[v1.1.3]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.3
 [v1.1.2]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.2
 [v1.1.1]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.1
 [v1.1]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1
