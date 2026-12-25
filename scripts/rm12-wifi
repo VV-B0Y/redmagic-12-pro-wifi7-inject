@@ -302,6 +302,18 @@ cmd_mon() {
         freq=$(to_freq "$arg")
     fi
     heal_chroot_storage
+    # Defensive, not a fix for Stryker itself (out of scope, not our code): Stryker's own
+    # "Scan Wi-Fi" button (chroot mode) runs `iw dev wlan0 scan` via a Java Process it kills
+    # with destroyForcibly() on a 15s timeout. That only kills the immediate su wrapper PID,
+    # not the child that su/chroot already exec'd into (`iw dev wlan0 scan` itself) -- the
+    # child is orphaned, reparented to init, and spins on CPU forever instead of exiting.
+    # Confirmed live, twice, independently of any of our own tooling: a fresh `ps -ef` showed
+    # its CPU time still climbing 19+ seconds after the button's own 15s timeout had long
+    # since fired. If that orphan is still alive when we go to retune wlan0 below, kill it
+    # first so it can't race our own driver reinit on the same interface.
+    for p in $(ps -ef 2>/dev/null | grep 'iw dev wlan0 scan' | grep -v grep | awk '{print $2}'); do
+        kill -9 "$p" 2>/dev/null || true
+    done
     echo "[*] Enabling monitor + Hidden STA TX mode on wlan0 @ ${freq} MHz..."
     android_wifi_set disabled
     # Capture the injector's live operating freq BEFORE unloading it. This tells us whether
