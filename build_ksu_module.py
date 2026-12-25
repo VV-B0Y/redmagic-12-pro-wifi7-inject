@@ -17,7 +17,7 @@ PREBUILT_KO = os.path.join(HERE, "prebuilt", "rm12_mon_inject.ko")
 PREBUILT_EXT80211 = os.path.join(HERE, "prebuilt", "ext80211")
 SCRIPTS_DIR = os.path.join(HERE, "scripts")
 RELEASES_DIR = os.path.join(HERE, "releases")
-OUT_ZIP = os.path.join(RELEASES_DIR, "rm12_wifi7_rfctl-v1.1.zip")
+OUT_ZIP = os.path.join(RELEASES_DIR, "rm12_wifi7_rfctl-v1.1.1.zip")
 SHA256SUMS = os.path.join(RELEASES_DIR, "SHA256SUMS")
 
 # External USB adapter driver stacks + firmware, prebuilt for the exact GKI kernel
@@ -33,8 +33,8 @@ EXT80211_FIRMWARE = ["mt7662.bin", "mt7662_rom_patch.bin", "htc_9271.fw"]
 
 MODULE_PROP = """id=rm12_wifi7_rfctl
 name=RedMagic 12 Pro Wi-Fi 7 Monitor+TX Suite (rfctl)
-version=v1.1
-versionCode=110
+version=v1.1.1
+versionCode=111
 author=VV-B0Y
 description=Companion LKM (rm12_mon_inject.ko) for stock qca_cld3_fig_v2 + rfctl/rm12-wifi/rm12-wifite playbooks + Kali/Stryker shims + external USB adapter (MT7612U/AR9271/RTL8812AU) bring-up (locked-BL temp-root safe, RAM-only).
 """
@@ -57,7 +57,7 @@ UPDATER_SCRIPT = "#MAGISK\n"
 CUSTOMIZE_SH = r"""#!/system/bin/sh
 ui_print "================================================"
 ui_print "  RedMagic 12 Pro Wi-Fi 7 Monitor+TX Suite"
-ui_print "  rfctl v1.1 (RAM-only companion LKM)"
+ui_print "  rfctl v1.1.1 (RAM-only companion LKM)"
 ui_print "================================================"
 ui_print "- Kernel: $(uname -r)"
 ui_print "- Installing companion LKM + rfctl + chroot shims..."
@@ -90,22 +90,30 @@ echo ""
 """
 
 UNINSTALL_SH = r"""#!/system/bin/sh
+# Derives the files-to-remove lists straight from sync_payload.sh's HOST_MANAGED /
+# CHROOT_MANAGED (shipped alongside this script in the same module dir) instead of a
+# separately hand-maintained copy -- the two drifted apart once already (missed
+# rm12-mon-watchdog on host, iw/airmon-ng/hcxdumptool in both chroots), so this file
+# is no longer a source of truth of its own.
+MODDIR="${0%/*}"
 rmmod rm12_mon_inject >/dev/null 2>&1 || true
-rm -f /data/adb/ksu/bin/rfctl /data/adb/ksu/bin/rm12 /data/adb/ksu/bin/rm12-wifi \
-      /data/adb/ksu/bin/rm12-wifite /data/adb/ksu/bin/rm12-auto /data/adb/ksu/bin/rm12-usbwifi \
-      /data/adb/ksu/bin/mon-on /data/adb/ksu/bin/mon-off /data/adb/ksu/bin/rm12-init \
-      /data/adb/ksu/bin/rm12-watchdog /data/adb/ksu/bin/rm12-stryker-prefs /data/adb/ksu/bin/rf-triage
+
+HOST_MANAGED="$(sed -n 's/^HOST_MANAGED="\(.*\)"$/\1/p' "$MODDIR/sync_payload.sh" 2>/dev/null)"
+CHROOT_MANAGED="$(sed -n 's/^CHROOT_MANAGED="\(.*\)"$/\1/p' "$MODDIR/sync_payload.sh" 2>/dev/null)"
+# Fallback if sync_payload.sh is somehow missing/unreadable at uninstall time: this
+# must stay a superset of every name either list has ever contained.
+: "${HOST_MANAGED:=rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs rm12-usbwifi rf-triage rm12}"
+: "${CHROOT_MANAGED:=rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool rm12-watchdog rm12-init rm12-stryker-restore-watch rm12}"
+
+for f in $HOST_MANAGED; do rm -f "/data/adb/ksu/bin/$f"; done
+rm -f /data/adb/ksu/bin/.rm12-manifest
 rm -f /data/local/nhsystem/rm12_mon_inject.ko /dev/.rm12_syms.cache
 for root in /data/local/nhsystem/kali-arm64 /data/local/stryker/release; do
     [ -d "$root/usr/local/bin" ] || continue
-    rm -f "$root/usr/local/bin/rfctl" "$root/usr/local/bin/rm12" "$root/usr/local/bin/rm12-wifi" \
-          "$root/usr/local/bin/rm12-wifite" "$root/usr/local/bin/rm12-auto" "$root/usr/local/bin/rm12-usbwifi" \
-          "$root/usr/local/bin/mon-on" "$root/usr/local/bin/mon-off" "$root/usr/local/bin/rm12-init" \
-          "$root/usr/local/bin/rm12-watchdog" "$root/usr/local/bin/rm12-stryker-restore-watch" \
-          "$root/usr/local/bin/.rm12-manifest"
+    for f in $CHROOT_MANAGED; do rm -f "$root/usr/local/bin/$f"; done
+    rm -f "$root/usr/local/bin/.rm12-manifest" "$root/usr/local/bin/rm12-stryker-restore-watch"
     rm -f "$root/lib/modules/rm12_mon_inject.ko" "$root/usr/lib/modules/rm12_mon_inject.ko"
 done
-rm -f /data/adb/ksu/bin/.rm12-manifest
 """
 
 PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "rm12-wifite", "rm12-auto", "rm12-usbwifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "rm12-mon-watchdog", "rm12-watchdog", "rm12-init", "rm12-stryker-restore-watch", "rm12-stryker-prefs", "rf-triage"]

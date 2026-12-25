@@ -5,6 +5,21 @@ Human-readable summary of each release. The authoritative, longer-form notes liv
 file is the quick in-repo index. See [docs/RELEASING.md](docs/RELEASING.md) for how a
 release gets cut.
 
+## [v1.1.1] — 2026-12-24
+
+Bugfix patch, found by actually running a clean uninstall → reinstall cycle on the real
+device instead of trusting the scripts:
+
+- `rm12-sync-payload`'s host-bin install step never actually copied `rf-triage` to
+  `/data/adb/ksu/bin/` despite it being bundled in every release zip and hardcoding that
+  exact path itself — it could never have worked from a fresh install. Fixed.
+- `uninstall.sh` had its own hand-maintained file list that had drifted from
+  `rm12-sync-payload`'s `HOST_MANAGED`/`CHROOT_MANAGED` — it missed removing
+  `rm12-mon-watchdog` from the host, and `iw`/`airmon-ng`/`hcxdumptool` from both chroots
+  on uninstall. `uninstall.sh` now derives its cleanup list from `sync_payload.sh` directly
+  instead of keeping its own copy, so the two can't drift apart again.
+- No other behavior changes. Same kernel/driver compatibility target as v1.1.
+
 ## [v1.1] — 2026-12-24
 
 Builds on v1.0's verified dual-band monitor + raw 802.11 TX. Adds:
@@ -28,5 +43,6 @@ Includes in-kernel live frequency tracking, tunable `tx_max_fps`, post-OTA `self
 safety check, `nsenter` chroot Android Wi-Fi control, stale-FUSE auto-heal, and `rfctl`
 interactive playbooks.
 
+[v1.1.1]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.1
 [v1.1]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1
 [v1.0]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.0

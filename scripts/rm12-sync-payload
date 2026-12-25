@@ -16,7 +16,7 @@ mkdir -p "$NHSYSTEM" "$HOSTBIN"
 # Canonical sets of shim names this tool installs per destination. Used by prune_orphans
 # to delete shims a PRIOR install left behind after a rename/retirement, WITHOUT touching
 # the user's own unrelated tools in the same dir.
-HOST_MANAGED="rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs rm12-usbwifi rm12"
+HOST_MANAGED="rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs rm12-usbwifi rf-triage rm12"
 CHROOT_MANAGED="rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool rm12-watchdog rm12-init rm12-stryker-restore-watch rm12"
 
 # Remove only our own stale shims (renamed/retired names) via a per-dir manifest dotfile.
@@ -73,7 +73,7 @@ if [ -f /vendor_dlkm/lib/modules/qca_cld3_fig_v2.ko ] && [ ! -f "$NHSYSTEM/qca_c
 fi
 
 # 3. Install Android root binaries (host bin dir)
-for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs rm12-usbwifi; do
+for f in rm12-wifi rfctl mon-on mon-off rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-prefs rm12-usbwifi rf-triage; do
     [ -f "$PAYLOAD/$f" ] || continue
     rm -f "$HOSTBIN/$f"
     cp -f "$PAYLOAD/$f" "$HOSTBIN/$f"
