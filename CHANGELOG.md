@@ -5,6 +5,43 @@ Human-readable summary of each release. The authoritative, longer-form notes liv
 file is the quick in-repo index. See [docs/RELEASING.md](docs/RELEASING.md) for how a
 release gets cut.
 
+## [v1.1.4] — 2026-12-25
+
+Fixes a real, verified upstream wifite bug found while auditing whether stock wifite's
+own `/hs` handshake captures against this project's authorized test APs were genuine
+(they weren't — see below):
+
+- `Handshake.aircrack_handshakes()` in wifite's own
+  `wifite/model/handshake.py` decides "is this a real handshake" by checking
+  whether `aircrack-ng -b <bssid> <capfile>`'s output contains the substring
+  `"potential target"`. On the aircrack-ng version in this environment, `-b`
+  suppresses aircrack-ng's per-BSSID `(N handshake)` count entirely — it
+  always prints `"1 potential targets"` for any cap file containing that
+  BSSID, handshake or not. Verified directly: both a real `(1 handshake)`
+  capture and a confirmed `(0 handshake)` capture produced the identical
+  `"1 potential targets"` string under `-b`. Result: wifite marked every
+  capture of a known BSSID as a "valid handshake" even when it held zero
+  EAPOL frames — confirmed against two real on-device captures that were
+  not actual handshakes (`tshark -V` showed zero EAPOL packets in one of
+  them) but that wifite's own `/hs` output had named as `handshake_*.cap`.
+- New `scripts/wifite-handshake-patch.py`: an idempotent, version-guarded
+  patch that rewrites `aircrack_handshakes()` to drop `-b`, parse the
+  listing-table's own `(N handshake)` count for our BSSID, and only report
+  success when `N > 0`. Applied automatically by `rm12-sync-payload` to any
+  chroot with a `/opt/wifite-2.8.1` install; a no-op (`ALREADY_PATCHED`) on
+  re-sync, and a no-op (`PATTERN_NOT_FOUND`) if the installed wifite's
+  source doesn't match the known-buggy signature, so it never corrupts an
+  unexpected version.
+- Verified end-to-end against the exact files the official installer
+  deployed (not a manually-pushed copy): two known false-positive captures
+  (one `(0 handshake)` per aircrack-ng, one with zero EAPOL frames per
+  `tshark -V`) now both correctly report "does not contain a valid
+  handshake"; two independently-confirmed genuine handshakes (one WPA
+  4-way, one WPA+PMKID) both still correctly report "contains a valid
+  handshake". A second install run confirmed the patch is idempotent
+  (`ALREADY_PATCHED`, file unchanged).
+- No other behavior changes. Same kernel/driver compatibility target as v1.1.3.
+
 ## [v1.1.3] — 2026-12-25
 
 Hardens stock wifite support further, found by a real dual-band stress test
@@ -100,6 +137,7 @@ Includes in-kernel live frequency tracking, tunable `tx_max_fps`, post-OTA `self
 safety check, `nsenter` chroot Android Wi-Fi control, stale-FUSE auto-heal, and `rfctl`
 interactive playbooks.
 
+[v1.1.4]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.4
 [v1.1.3]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.3
 [v1.1.2]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.2
 [v1.1.1]: https://github.com/VV-B0Y/redmagic-12-pro-wifi7-inject/releases/tag/v1.1.1

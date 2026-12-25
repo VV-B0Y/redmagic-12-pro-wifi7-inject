@@ -17,7 +17,7 @@ PREBUILT_KO = os.path.join(HERE, "prebuilt", "rm12_mon_inject.ko")
 PREBUILT_EXT80211 = os.path.join(HERE, "prebuilt", "ext80211")
 SCRIPTS_DIR = os.path.join(HERE, "scripts")
 RELEASES_DIR = os.path.join(HERE, "releases")
-OUT_ZIP = os.path.join(RELEASES_DIR, "rm12_wifi7_rfctl-v1.1.3.zip")
+OUT_ZIP = os.path.join(RELEASES_DIR, "rm12_wifi7_rfctl-v1.1.4.zip")
 SHA256SUMS = os.path.join(RELEASES_DIR, "SHA256SUMS")
 
 # External USB adapter driver stacks + firmware, prebuilt for the exact GKI kernel
@@ -33,8 +33,8 @@ EXT80211_FIRMWARE = ["mt7662.bin", "mt7662_rom_patch.bin", "htc_9271.fw"]
 
 MODULE_PROP = """id=rm12_wifi7_rfctl
 name=RedMagic 12 Pro Wi-Fi 7 Monitor+TX Suite (rfctl)
-version=v1.1.3
-versionCode=113
+version=v1.1.4
+versionCode=114
 author=VV-B0Y
 description=Companion LKM (rm12_mon_inject.ko) for stock qca_cld3_fig_v2 + rfctl/rm12-wifi/rm12-wifite playbooks + Kali/Stryker shims + external USB adapter (MT7612U/AR9271/RTL8812AU) bring-up (locked-BL temp-root safe, RAM-only).
 """
@@ -57,7 +57,7 @@ UPDATER_SCRIPT = "#MAGISK\n"
 CUSTOMIZE_SH = r"""#!/system/bin/sh
 ui_print "================================================"
 ui_print "  RedMagic 12 Pro Wi-Fi 7 Monitor+TX Suite"
-ui_print "  rfctl v1.1.3 (RAM-only companion LKM)"
+ui_print "  rfctl v1.1.4 (RAM-only companion LKM)"
 ui_print "================================================"
 ui_print "- Kernel: $(uname -r)"
 ui_print "- Installing companion LKM + rfctl + chroot shims..."
@@ -116,7 +116,7 @@ for root in /data/local/nhsystem/kali-arm64 /data/local/stryker/release; do
 done
 """
 
-PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "rm12-wifite", "rm12-auto", "rm12-usbwifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "airodump-ng", "aireplay-ng", "wifite", "rm12-mon-watchdog", "rm12-watchdog", "rm12-init", "rm12-stryker-restore-watch", "rm12-stryker-prefs", "rf-triage"]
+PAYLOAD_SCRIPTS = ["rfctl", "rm12-wifi", "rm12-wifite", "rm12-auto", "rm12-usbwifi", "mon-on", "mon-off", "iw", "airmon-ng", "hcxdumptool", "airodump-ng", "aireplay-ng", "wifite", "rm12-mon-watchdog", "rm12-watchdog", "rm12-init", "rm12-stryker-restore-watch", "rm12-stryker-prefs", "rf-triage", "wifite-handshake-patch.py"]
 
 
 def add_text(zf, arcname, text, mode=0o755):

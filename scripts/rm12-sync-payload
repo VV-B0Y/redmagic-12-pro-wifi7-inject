@@ -112,6 +112,17 @@ sync_chroot() {
     done
     rm -f "$root/usr/local/bin/rm12" "$root/usr/local/bin/rm12-watchdog" "$root/usr/local/bin/rm12-init"
     ln -s rfctl "$root/usr/local/bin/rm12"
+
+    # 4b. One-time, idempotent fix for a real upstream wifite bug: its own
+    # handshake-verification check (aircrack_handshakes()) matches a string
+    # aircrack-ng prints for ANY matching BSSID regardless of handshake
+    # status, so wifite reports false-positive "valid handshake" captures.
+    # See scripts/wifite-handshake-patch.py for the full root-cause writeup.
+    if [ -f "$PAYLOAD/wifite-handshake-patch.py" ] && [ -f "$root/opt/wifite-2.8.1/wifite/model/handshake.py" ]; then
+        cp -f "$PAYLOAD/wifite-handshake-patch.py" "$root/tmp/.rm12-wifite-handshake-patch.py" 2>/dev/null
+        chroot "$root" /usr/bin/env -i PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root python3 /tmp/.rm12-wifite-handshake-patch.py 2>/dev/null || true
+        rm -f "$root/tmp/.rm12-wifite-handshake-patch.py"
+    fi
     cat > "$root/usr/local/bin/rm12-watchdog" <<'WD_EOF'
 #!/bin/sh
 exec nsenter -t 1 -m -r -- /data/adb/ksu/bin/rm12-watchdog "$@"

@@ -13,6 +13,7 @@ for f in rm12-wifi rfctl mon-on mon-off iw airmon-ng hcxdumptool airodump-ng air
          rm12-mon-watchdog rm12-watchdog rm12-init rm12-stryker-restore-watch; do
     printf '#!/bin/sh\necho stub %s\n' "$f" > "$PAY/$f"
 done
+printf '#!/usr/bin/env python3\nprint("stub")\n' > "$PAY/wifite-handshake-patch.py"
 printf 'FAKEKO' > "$PAY/rm12_mon_inject.ko"
 mkdir -p "$PAY/ext80211/mt76" "$PAY/ext80211/ath9k" "$PAY/ext80211/rtl" "$PAY/firmware"
 printf 'FAKEMT76' > "$PAY/ext80211/mt76/mt76x2u.ko"
@@ -93,6 +94,16 @@ rc=$(run_sync "$C")
 [ -f "$C/nhsystem/ext80211/ath9k/ath9k_htc.ko" ] && pass "ext80211: ath9k staged" || bad "ext80211: ath9k missing"
 [ -f "$C/nhsystem/ext80211/rtl/88XXau.ko" ] && pass "ext80211: rtl staged" || bad "ext80211: rtl missing"
 [ -f "$C/firmware/mt7662.bin" ] && pass "ext80211: firmware staged" || bad "ext80211: firmware missing"
+
+# --- test_wifite_handshake_patch_guarded ---
+# Even without a working `chroot` binary (true of this host test env) and with a
+# fake /opt/wifite-2.8.1 present in the chroot tree, sync must still exit 0 -- the
+# patch invocation is best-effort (`|| true`), never a hard dependency of the sync.
+C="$(mktemp -d)"; mkdir -p "$C/kali/usr/local/bin" "$C/kali/opt/wifite-2.8.1/wifite/model" "$C/kali/tmp"
+printf '    def aircrack_handshakes(self):\n        pass\n        else:\n            return []\n' \
+    > "$C/kali/opt/wifite-2.8.1/wifite/model/handshake.py"
+rc=$(run_sync "$C")
+[ "$rc" = 0 ] && pass "wifite_patch: exit 0 even without a chroot binary" || bad "wifite_patch: exit $rc"
 
 echo "---"
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "FAILURES"
