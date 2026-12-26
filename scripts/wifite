@@ -1,25 +1,146 @@
 #!/bin/sh
-# RM12-safe wifite launcher. Stock wifite's default --wpadt (wait between
-# deauths, including the first one after the capture starts) is 15s. That's
-# normally enough slack for this driver's RX self-heal reinit (usually 3-7s),
-# but that reinit occasionally runs much longer under repeated rapid cycling
-# (observed up to ~45s this session) -- and wifite's capture only has from
-# when airodump-ng actually starts producing data to when the first deauth
-# timer fires to be genuinely ready. Bump the default here so a slow reinit
-# doesn't routinely cost a wasted attack round; a caller who passes their own
-# --wpadt/-wpadt is left alone.
+# RM12-safe wifite launcher.
+#
+# 1. Stock wifite's default --wpadt (wait between deauths, including the
+#    first one after the capture starts) is 15s. That's normally enough
+#    slack for this driver's RX self-heal reinit (usually 3-7s), but that
+#    reinit occasionally runs much longer under repeated rapid cycling
+#    (observed up to ~45s this session) -- and wifite's capture only has
+#    from when airodump-ng actually starts producing data to when the first
+#    deauth timer fires to be genuinely ready. Bump the default here so a
+#    slow reinit doesn't routinely cost a wasted attack round.
+#
+# 2. Stock wifite's default --pmkid-timeout is 300s (5 minutes). On this
+#    driver/AP combination PMKID capture reliably finds nothing (confirmed
+#    live, repeatedly) while the deauth-based WPA handshake attack that
+#    follows it works fine (handshake in ~19s, same APs, same session) --
+#    but wifite only moves on to that deauth attack AFTER the PMKID wait
+#    gives up. A 5-minute PMKID wait that was never going to succeed is
+#    what earlier looked like a "full failure": whatever was driving the
+#    run gave up (test timeout, user impatience) long before wifite ever
+#    reached the attack that actually works. rm12-wifi's own capture_hs
+#    bounds this same PMKID attempt to ~18s before falling through; mirror
+#    that here. 20s still gives a real PMKID a fair chance (wifite's PMKID
+#    capture itself is usually near-instant when the AP actually offers
+#    one) without the 5-minute dead wait on an AP/driver combo that won't.
+#
+# 3. hcxdumptool itself (whatever calls it, wifite included) refuses to run
+#    against wlan0 at all -- see /usr/local/bin/hcxdumptool's own shim: its
+#    down/up bounce on startup trips a stock qca_cld3_fig_v2 -EINVAL that
+#    leaves wlan0 RX-dead for the rest of the process. That is the REAL
+#    reason PMKID "reliably finds nothing" above: it's not a weak signal or
+#    an unsupportive AP, it's blocked before it can send a single frame.
+#    An external USB adapter (mt76/ath9k/88XXau, brought up with
+#    `rm12-usbwifi up`) has no such quirk and passes the shim straight
+#    through, so when one is already up and the caller hasn't picked an
+#    interface themselves, default wifite onto it instead of wlan0 -- this
+#    makes PMKID actually work, not just fail fast, and none of fix 1/2's
+#    wlan0-specific workarounds apply there, so skip adding them.
+#
+# A caller who passes their own -i/--interface, --wpadt/-wpadt or
+# --pmkid-timeout is left alone in every case above.
+# 4. wifite's own PMKID attack can never run on the internal radio: it drives
+#    hcxdumptool in monitor mode, which this FullMAC driver doesn't have (the
+#    shim in fix 3 blocks wlan0). But a PMKID can still be had from the internal
+#    radio a completely different way -- by associating to the AP as a station
+#    with a throwaway PSK and reading the RSN PMKID out of EAPOL-M1 (the AP sends
+#    it before the PSK is checked). That's managed-mode, no monitor, no firmware
+#    risk, and it's implemented in `rm12-wifi pmkid`. So when wifite is pointed
+#    at the internal radio with a concrete target (--bssid + --essid) and PMKID
+#    isn't opted out, solicit the PMKID that way FIRST, then hand off to wifite
+#    with --no-pmkid for the handshake phase (which does work on wlan0). Without
+#    a concrete target (interactive scan) we can't pre-solicit, so we just note
+#    it and fall back to the old fast-skip. An external adapter path is untouched
+#    -- wifite's own PMKID works there.
 REAL_PY="/opt/wifite-2.8.1/wifite.py"
+RM12W="/usr/local/bin/rm12-wifi"; [ -x "$RM12W" ] || RM12W="rm12-wifi"
 
 HAS_WPADT=0
+HAS_PMKID_TIMEOUT=0
+HAS_IFACE=0
+WANT_PMKID_ONLY=0
+NO_PMKID=0
+ARG_IFACE=""; ARG_BSSID=""; ARG_ESSID=""; ARG_CH=""
+_prev=""
 for arg in "$@"; do
-    case "$arg" in
-        --wpadt|-wpadt) HAS_WPADT=1 ;;
+    case "$_prev" in
+        -i|--interface) ARG_IFACE="$arg" ;;
+        --bssid|-b)     ARG_BSSID="$arg" ;;
+        --essid|-e)     ARG_ESSID="$arg" ;;
+        -c|--channel)   ARG_CH="$arg" ;;
     esac
+    case "$arg" in
+        --wpadt|-wpadt)  HAS_WPADT=1 ;;
+        --pmkid-timeout) HAS_PMKID_TIMEOUT=1 ;;
+        -i|--interface)  HAS_IFACE=1 ;;
+        --pmkid|-pmkid)  WANT_PMKID_ONLY=1 ;;
+        --no-pmkid)      NO_PMKID=1 ;;
+    esac
+    _prev="$arg"
 done
 
-if [ "$HAS_WPADT" -eq 0 ]; then
-    echo "[rm12] no --wpadt given; defaulting to 25s (stock default 15s may be too tight for this driver's occasional slow RX reinit)" >&2
-    exec python3 "$REAL_PY" --wpadt 25 "$@"
+EXT_IFACE=""
+if [ "$HAS_IFACE" -eq 0 ]; then
+    EXT_IFACE="$(iw dev 2>/dev/null | awk '/^[[:space:]]*Interface wlan[1-9]/{print $2; exit}')"
 fi
 
-exec python3 "$REAL_PY" "$@"
+# Effective capture interface: an explicit -i wins, else an auto-picked external
+# adapter, else the internal radio.
+IFACE_EFF="$ARG_IFACE"
+[ -z "$IFACE_EFF" ] && IFACE_EFF="$EXT_IFACE"
+[ -z "$IFACE_EFF" ] && IFACE_EFF="wlan0"
+
+EXTRA=""
+DID_SOLICIT=0
+
+if [ "$IFACE_EFF" != "wlan0" ]; then
+    # External adapter: wifite's own hcxdumptool PMKID works; no wlan0 workarounds.
+    if [ -n "$EXT_IFACE" ] && [ "$HAS_IFACE" -eq 0 ]; then
+        echo "[rm12] external adapter $EXT_IFACE detected; defaulting -i to it (its hcxdumptool PMKID works; wlan0's is blocked -- pass -i yourself to override)" >&2
+        EXTRA="$EXTRA -i $EXT_IFACE"
+    fi
+else
+    # Internal radio: solicit the PMKID the driver-safe way when we have a target.
+    if [ "$NO_PMKID" -eq 0 ] && [ -n "$ARG_BSSID" ] && [ -n "$ARG_ESSID" ]; then
+        echo "[rm12] internal radio: soliciting PMKID from $ARG_BSSID the driver-safe way (managed-mode STA) before wifite's handshake phase..." >&2
+        RM12_PMKID_ESSID="$ARG_ESSID" RM12_PMKID_CH="$ARG_CH" "$RM12W" pmkid "$ARG_BSSID" >&2 || true
+        DID_SOLICIT=1
+    elif [ "$NO_PMKID" -eq 0 ]; then
+        echo "[rm12] internal radio: wifite's own PMKID can't run on wlan0 (no monitor mode). For an internal PMKID give a concrete target (--bssid <mac> --essid <name>) so it can be solicited, or run 'rm12-wifi pmkid <name>' directly. Proceeding to handshake capture." >&2
+    fi
+
+    if [ "$HAS_WPADT" -eq 0 ]; then
+        echo "[rm12] no --wpadt given; defaulting to 25s (stock 15s can be too tight for this driver's occasional slow RX reinit)" >&2
+        EXTRA="$EXTRA --wpadt 25"
+    fi
+    if [ "$DID_SOLICIT" -eq 1 ] && [ "$WANT_PMKID_ONLY" -eq 0 ] && [ "$NO_PMKID" -eq 0 ]; then
+        echo "[rm12] internal PMKID solicited above; passing --no-pmkid so wifite goes straight to handshake." >&2
+        EXTRA="$EXTRA --no-pmkid"
+    elif [ "$HAS_PMKID_TIMEOUT" -eq 0 ] && [ "$NO_PMKID" -eq 0 ]; then
+        echo "[rm12] no --pmkid-timeout given; defaulting to 20s (stock 300s dead-waits on wlan0's blocked hcxdumptool). For a real internal PMKID give --bssid/--essid, or use an external adapter." >&2
+        EXTRA="$EXTRA --pmkid-timeout 20"
+    fi
+fi
+
+# Stock wifite crashes at startup (wifite/util/color.py `stty size`) when it has
+# no controlling TTY -- e.g. piped, or run over `adb shell` non-interactively.
+# An interactive terminal has a TTY and is unaffected, and the crash only bites
+# AFTER our pre-flight PMKID solicit has already run. When there's no TTY (and
+# `script` is available), give wifite a pseudo-terminal via `script` so its
+# `stty size` returns a value instead of throwing ValueError. Interactive runs
+# take the plain exec path below, unchanged.
+if { [ -t 0 ] && [ -t 1 ]; } || ! command -v script >/dev/null 2>&1; then
+    exec python3 "$REAL_PY" $EXTRA "$@"
+fi
+
+# Headless: assemble a command string (script -c runs it via sh -c) and run it
+# under a pty. $EXTRA holds only known-safe flag tokens; "$@" may hold values
+# with spaces (e.g. an ESSID), so single-quote each (with the standard '\'' trick
+# for any embedded quote).
+_cmd="python3 '$REAL_PY'"
+for _a in $EXTRA; do _cmd="$_cmd $_a"; done
+for _a in "$@"; do
+    _q=$(printf '%s' "$_a" | sed "s/'/'\\\\''/g")
+    _cmd="$_cmd '$_q'"
+done
+exec script -qec "$_cmd" /dev/null
